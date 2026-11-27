@@ -404,8 +404,8 @@ export default function HomePage({
               onChange={handleLanguageChange}
               variant="light"
             />
-            <Link href="/login" className="nx-nav-login">
-              {t.nav.login}
+            <Link href="/dispatcher/orders" className="nx-nav-login">
+              {lang === "en" ? "Live Dispatch ↗" : "Vào Điều phối ↗"}
             </Link>
             <button
               type="button"
@@ -727,8 +727,16 @@ export default function HomePage({
             />
             <p>{t.footer.tagline}</p>
             <div className="nx-footer-links">
+              <Link href="/dispatcher/orders">
+                {lang === "en" ? "Dispatch Console ↗" : "Điều phối đơn ↗"}
+              </Link>
+              <Link href="/dispatcher/tracking">
+                {lang === "en" ? "Live Map ↗" : "Bản đồ theo dõi ↗"}
+              </Link>
+              <Link href="/driver">
+                {lang === "en" ? "Driver App ↗" : "App Tài xế ↗"}
+              </Link>
               <Link href="/blog">{t.nav.blog}</Link>
-              <Link href="/login">{t.footer.portalLink}</Link>
             </div>
           </div>
           <div className="nx-footer-bottom">

@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { Modal, Form, Input, Checkbox, Button, message, Result } from 'antd';
 import { Send, User, ShieldCheck } from 'lucide-react';
 import { orderApi } from '../../api/orderApi';
@@ -17,6 +18,7 @@ import { validateVietnamAddressText } from '../common/LocationSearchInput';
 const CUSTOMS_SERVICE_FEE = 500000;
 
 const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
+  const router = useRouter();
   const [form] = Form.useForm();
   const [submittedOrder, setSubmittedOrder] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -441,8 +443,29 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
               </div>
             }
             extra={[
-              <Button type="primary" key="close" className="bg-[#7367f0] px-6 h-9" onClick={handleReset}>
-                Hoàn tất
+              <Button
+                type="primary"
+                key="dispatch"
+                className="bg-[#ff702e] hover:bg-[#ff844d] border-0 px-5 h-10 font-bold"
+                onClick={() => {
+                  handleReset();
+                  router.push('/dispatcher/orders');
+                }}
+              >
+                Xem đơn tại Điều phối ngay ↗
+              </Button>,
+              <Button
+                key="tracking"
+                className="px-4 h-10 font-semibold"
+                onClick={() => {
+                  handleReset();
+                  router.push('/dispatcher/tracking');
+                }}
+              >
+                Bản đồ Theo dõi ↗
+              </Button>,
+              <Button key="close" className="px-4 h-10" onClick={handleReset}>
+                Đóng
               </Button>
             ]}
           />
