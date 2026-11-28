@@ -279,16 +279,17 @@ export default function DocumentAssistantDrawer({ open, onClose, onApplyRecommen
           <div className="space-y-4">
             {/* Kết quả phân tích chuyên sâu từ Trợ lý AI */}
             {aiInsight && (
-              <div className="p-3.5 bg-gradient-to-br from-purple-50 via-indigo-50 to-white rounded-xl border border-indigo-200 text-xs space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between">
+              <div className="p-3.5 bg-gradient-to-br from-purple-50 via-indigo-50 to-white rounded-xl border border-indigo-200 text-xs space-y-2 shadow-2xs overflow-hidden">
+                <div className="flex flex-col gap-1.5">
                   <span className="font-bold text-indigo-900 flex items-center gap-1.5">
-                    <Sparkles size={14} className="text-purple-600" />
+                    <Sparkles size={14} className="text-purple-600 shrink-0" />
                     Nhận định từ Trợ lý AI
                   </span>
                   {aiInsight.hsCodeSuggestion && (
-                    <Tag color="geekblue" className="m-0 font-mono text-[10px]">
+                    <div className="px-2.5 py-1.5 rounded-lg bg-blue-50/90 border border-blue-200 text-blue-800 font-mono text-[11px] leading-relaxed whitespace-normal break-words">
+                      <span className="font-sans font-semibold text-blue-900 mr-1">Mã HS gợi ý:</span>
                       {aiInsight.hsCodeSuggestion}
-                    </Tag>
+                    </div>
                   )}
                 </div>
                 {aiInsight.aiSummary && (
