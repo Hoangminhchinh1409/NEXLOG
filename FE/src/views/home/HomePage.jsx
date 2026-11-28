@@ -3,6 +3,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import ConsultationBookingModal from "@/src/components/home/ConsultationBookingModal";
 import { LANDING_COPY } from "./landingI18n";
 import "./landing.css";
@@ -54,7 +55,9 @@ export default function HomePage({
   initialLang = "vi",
   initialCountry = "",
 }) {
+  const router = useRouter();
   const [lang, setLang] = useState(initialLang === "en" ? "en" : "vi");
+  const [trackCode, setTrackCode] = useState("");
   const [activeProduct, setActiveProduct] = useState(0);
   const [isScrolled, setIsScrolled] = useState(false);
   const [showFloatPlane, setShowFloatPlane] = useState(false);
@@ -203,6 +206,13 @@ export default function HomePage({
       modalVideoRef.current.currentTime = 0;
     }
   }, [videoModalOpen]);
+
+  const handleTrackSubmit = (e) => {
+    e.preventDefault();
+    const code = trackCode.trim();
+    if (!code) return;
+    router.push(`/t/${encodeURIComponent(code)}`);
+  };
 
   const handleLeadSubmit = (e) => {
     e.preventDefault();
@@ -441,6 +451,31 @@ export default function HomePage({
                 <span className="nx-statement-cta-note">
                   {t.statement.createOrderNote}
                 </span>
+
+                <form
+                  className="nx-track-box"
+                  onSubmit={handleTrackSubmit}
+                  aria-label={
+                    lang === "en"
+                      ? "Track customer shipment order"
+                      : "Tra cứu theo dõi đơn hàng khách hàng"
+                  }
+                >
+                  <input
+                    type="text"
+                    value={trackCode}
+                    onChange={(e) => setTrackCode(e.target.value)}
+                    placeholder={
+                      lang === "en"
+                        ? "Order code or token (e.g. NEX-110401)"
+                        : "Nhập mã đơn hàng (VD: NEX-110401)"
+                    }
+                    required
+                  />
+                  <button type="submit">
+                    {lang === "en" ? "Track ↗" : "Theo dõi ↗"}
+                  </button>
+                </form>
               </div>
             </div>
             <div className="nx-reveal">

@@ -445,6 +445,18 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
             extra={[
               <Button
                 type="primary"
+                key="track-order"
+                className="bg-emerald-600 hover:bg-emerald-700 border-0 px-5 h-10 font-bold"
+                onClick={() => {
+                  const trackKey = submittedOrder.tracking_token || submittedOrder.order_id;
+                  handleReset();
+                  router.push(`/t/${encodeURIComponent(trackKey)}`);
+                }}
+              >
+                Theo dõi đơn của bạn ↗
+              </Button>,
+              <Button
+                type="primary"
                 key="dispatch"
                 className="bg-[#ff702e] hover:bg-[#ff844d] border-0 px-5 h-10 font-bold"
                 onClick={() => {
@@ -452,7 +464,7 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
                   router.push('/dispatcher/orders');
                 }}
               >
-                Xem đơn tại Điều phối ngay ↗
+                Xem đơn tại Điều phối ↗
               </Button>,
               <Button
                 key="tracking"
