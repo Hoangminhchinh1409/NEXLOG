@@ -364,7 +364,7 @@ const OrderFormModal = ({ open, onCancel, onSubmit }) => {
   const handleApplyAssistantDocs = (newDocList) => {
     setDocuments(newDocList);
     setAssistantDrawerOpen(false);
-    message.success(`Đã cập nhật ${newDocList.length} loại chứng từ theo tư vấn của Gemini AI!`);
+    message.success(`Đã cập nhật ${newDocList.length} loại chứng từ theo tư vấn của Trợ lý AI!`);
   };
 
   const triggerUploadDoc = (docKey) => {

@@ -676,7 +676,7 @@ const OrderManagement = () => {
               className="h-10 px-3.5 border-purple-200 bg-purple-50/70 text-purple-700 hover:bg-purple-100 font-semibold"
               onClick={() => setAssistantDrawerOpen(true)}
             >
-              Trợ lý AI Logistics (Gemini)
+              Trợ lý AI Logistics
             </Button>
 
             <Button 
