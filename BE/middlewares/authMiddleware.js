@@ -2,47 +2,6 @@ const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
 const userModel = require('../models/userModel');
 
-// Tạm tắt bước xác thực ở chế độ Demo/Trải nghiệm (đặt DEMO_BYPASS_AUTH=false trong BE/.env để bật lại xác thực)
-const DEMO_BYPASS_AUTH = String(process.env.DEMO_BYPASS_AUTH || 'true').toLowerCase() !== 'false';
-const demoUserCache = new Map();
-
-const resolveDemoRoleForRequest = (req) => {
-    const path = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
-    if (path.includes('/driver')) return { roleId: 4, roleName: 'DRIVER' };
-    if (path.includes('/manager')) return { roleId: 2, roleName: 'MANAGER' };
-    if (path.includes('/admin')) return { roleId: 1, roleName: 'ADMINISTRATOR' };
-    return { roleId: 3, roleName: 'DISPATCHER' };
-};
-
-const getDemoUserByRole = async (roleId, roleName) => {
-    const cached = demoUserCache.get(roleId);
-    if (cached && Date.now() - cached.ts < 60000) {
-        return cached.user;
-    }
-    try {
-        const dbUser = await prisma.users.findFirst({
-            where: { role_id: BigInt(roleId), status: 'ACTIVE' },
-            orderBy: { id: 'asc' },
-            select: { id: true, username: true, full_name: true, email: true, role_id: true }
-        });
-        const resolved = dbUser
-            ? {
-                  id: Number(dbUser.id),
-                  username: dbUser.username,
-                  full_name: dbUser.full_name,
-                  email: dbUser.email,
-                  role_id: Number(dbUser.role_id),
-                  role: roleName,
-                  is_demo_bypass: true
-              }
-            : { id: roleId, username: `demo_${roleName.toLowerCase()}`, full_name: `Demo ${roleName}`, role_id: roleId, role: roleName, is_demo_bypass: true };
-        demoUserCache.set(roleId, { user: resolved, ts: Date.now() });
-        return resolved;
-    } catch {
-        return { id: roleId, username: `demo_${roleName.toLowerCase()}`, full_name: `Demo ${roleName}`, role_id: roleId, role: roleName, is_demo_bypass: true };
-    }
-};
-
 let maintenanceCache = {
     value: false,
     timestamp: 0
@@ -76,11 +35,6 @@ const requireAuth = async (req, res, next) => {
         }
 
         if (!token) {
-            if (DEMO_BYPASS_AUTH) {
-                const { roleId, roleName } = resolveDemoRoleForRequest(req);
-                req.user = await getDemoUserByRole(roleId, roleName);
-                return next();
-            }
             return res.status(401).json({
                 message: 'Authentication required'
             });
@@ -91,11 +45,6 @@ const requireAuth = async (req, res, next) => {
             process.env.JWT_SECRET
         );
     } catch (error) {
-        if (DEMO_BYPASS_AUTH) {
-            const { roleId, roleName } = resolveDemoRoleForRequest(req);
-            req.user = await getDemoUserByRole(roleId, roleName);
-            return next();
-        }
         return res.status(401).json({
             message: 'Invalid or expired token'
         });

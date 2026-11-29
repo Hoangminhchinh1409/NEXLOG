@@ -29,13 +29,12 @@ const getAllOrders = async (req, res) => {
       dispatcherFilterId = Number(req.query.dispatcher_id);
     } else if (
       req.user &&
-      !req.user.is_demo_bypass &&
       (Number(req.user.role_id) === 3 ||
         String(req.user.role || "").toUpperCase() === "DISPATCHER")
     ) {
       dispatcherFilterId = Number(req.user.id);
       isDispatcherRole = true;
-    } else if (!req.user?.is_demo_bypass) {
+    } else {
       let token = req.cookies?.token;
       if (!token && req.headers?.authorization?.startsWith("Bearer ")) {
         token = req.headers.authorization.split(" ")[1];

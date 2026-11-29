@@ -455,29 +455,8 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
               >
                 Theo dõi đơn của bạn ↗
               </Button>,
-              <Button
-                type="primary"
-                key="dispatch"
-                className="bg-[#ff702e] hover:bg-[#ff844d] border-0 px-5 h-10 font-bold"
-                onClick={() => {
-                  handleReset();
-                  router.push('/dispatcher/orders');
-                }}
-              >
-                Xem đơn tại Điều phối ↗
-              </Button>,
-              <Button
-                key="tracking"
-                className="px-4 h-10 font-semibold"
-                onClick={() => {
-                  handleReset();
-                  router.push('/dispatcher/tracking');
-                }}
-              >
-                Bản đồ Theo dõi ↗
-              </Button>,
-              <Button key="close" className="px-4 h-10" onClick={handleReset}>
-                Đóng
+              <Button key="close" className="px-5 h-10" onClick={handleReset}>
+                Hoàn tất
               </Button>
             ]}
           />

@@ -8,76 +8,12 @@ import React, {
     useRef,
 } from "react";
 
-import { useRouter, usePathname } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { API_ENDPOINTS } from "../api/apiConfig";
 import {
     fetchWithAuth,
     fetchWithoutAuth,
 } from "../api/apiClient";
-
-const DEMO_BYPASS_AUTH = process.env.NEXT_PUBLIC_DEMO_BYPASS_AUTH !== "false";
-
-const ALL_DEMO_PERMISSIONS = [
-    "ORDER_MANAGE",
-    "ORDER_ASSIGN",
-    "TRIP_MONITOR",
-    "CONTRACT_MANAGE",
-    "INCIDENT_MANAGE",
-    "FLEET_MANAGE",
-    "DRIVER_SHIFT_MANAGE",
-    "VENDOR_MANAGE",
-    "NEWS_MANAGE",
-];
-
-const buildDemoUserForPath = (pathname = "") => {
-    const p = String(pathname || "").toLowerCase();
-    if (p.startsWith("/driver")) {
-        return {
-            id: null,
-            role_id: 4,
-            role: "DRIVER",
-            role_name: "Tài xế (Demo)",
-            full_name: "Tài xế trải nghiệm",
-            name: "Tài xế trải nghiệm",
-            permissions: ALL_DEMO_PERMISSIONS,
-            is_demo_bypass: true,
-        };
-    }
-    if (p.startsWith("/manager")) {
-        return {
-            id: null,
-            role_id: 2,
-            role: "MANAGER",
-            role_name: "Quản lý (Demo)",
-            full_name: "Quản lý trải nghiệm",
-            name: "Quản lý trải nghiệm",
-            permissions: ALL_DEMO_PERMISSIONS,
-            is_demo_bypass: true,
-        };
-    }
-    if (p.startsWith("/admin")) {
-        return {
-            id: null,
-            role_id: 1,
-            role: "ADMINISTRATOR",
-            role_name: "Quản trị viên (Demo)",
-            full_name: "Admin trải nghiệm",
-            name: "Admin trải nghiệm",
-            permissions: ALL_DEMO_PERMISSIONS,
-            is_demo_bypass: true,
-        };
-    }
-    return {
-        id: null,
-        role_id: 3,
-        role: "DISPATCHER",
-        role_name: "Điều phối viên (Demo)",
-        full_name: "Điều phối trải nghiệm",
-        name: "Điều phối trải nghiệm",
-        permissions: ALL_DEMO_PERMISSIONS,
-        is_demo_bypass: true,
-    };
-};
 
 const DEFAULT_AUTH_CONTEXT = {
     user: null,
@@ -129,13 +65,9 @@ export const AuthProvider = ({ children }) => {
     const [loading, setLoading] = useState(true);
 
     const router = useRouter();
-    const pathname = usePathname();
 
     // Đánh dấu user đã thực hiện login/logout
     const authActionRef = useRef(false);
-
-    const effectiveUser =
-        user || (DEMO_BYPASS_AUTH ? buildDemoUserForPath(pathname) : null);
 
     const setUser = (nextUser) => {
         setUserState((prev) => {
@@ -243,40 +175,36 @@ export const AuthProvider = ({ children }) => {
 
     // Kiểm tra quyền
     const hasRole = (allowedRoles) => {
-        if (DEMO_BYPASS_AUTH) return true;
-        if (!effectiveUser) return false;
-        return allowedRoles.includes(effectiveUser.role_id);
+        if (!user) return false;
+        return allowedRoles.includes(user.role_id);
     };
 
     // Kiểm tra quyền theo Ma trận phân quyền (RBAC)
     const hasPermission = (permissionKey) => {
-        if (DEMO_BYPASS_AUTH) return true;
-        if (!effectiveUser) return false;
-        if (Number(effectiveUser.role_id) === 1) return true; // Administrator luôn có full quyền
-        return Array.isArray(effectiveUser.permissions) && effectiveUser.permissions.includes(permissionKey);
+        if (!user) return false;
+        if (Number(user.role_id) === 1) return true; // Administrator luôn có full quyền
+        return Array.isArray(user.permissions) && user.permissions.includes(permissionKey);
     };
 
     const isReadOnly = (permissionKey) => {
-        if (DEMO_BYPASS_AUTH) return false;
-        if (!effectiveUser) return true;
-        if (Number(effectiveUser.role_id) === 1) return false;
-        return effectiveUser.permissions_detail?.[permissionKey] === 'READ_ONLY';
+        if (!user) return true;
+        if (Number(user.role_id) === 1) return false;
+        return user.permissions_detail?.[permissionKey] === 'READ_ONLY';
     };
 
     const getPermissionLevel = (permissionKey) => {
-        if (DEMO_BYPASS_AUTH) return 'FULL';
-        if (!effectiveUser) return 'NONE';
-        if (Number(effectiveUser.role_id) === 1) return 'FULL';
-        return effectiveUser.permissions_detail?.[permissionKey] || 'NONE';
+        if (!user) return 'NONE';
+        if (Number(user.role_id) === 1) return 'FULL';
+        return user.permissions_detail?.[permissionKey] || 'NONE';
     };
 
     return (
         <AuthContext.Provider
             value={{
-                user: effectiveUser,
+                user,
                 login,
                 logout,
-                loading: DEMO_BYPASS_AUTH ? false : loading,
+                loading,
                 hasRole,
                 hasPermission,
                 isReadOnly,

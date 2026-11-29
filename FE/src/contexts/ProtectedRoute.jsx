@@ -3,14 +3,11 @@ import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../providers/AuthProvider';
 
-const DEMO_BYPASS_AUTH = process.env.NEXT_PUBLIC_DEMO_BYPASS_AUTH !== 'false';
-
 export const ProtectedRoute = ({ children, allowedRoles }) => {
   const { user, loading, hasRole } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (DEMO_BYPASS_AUTH) return;
     if (!loading) {
       if (!user) {
         router.push('/login');
@@ -25,10 +22,6 @@ export const ProtectedRoute = ({ children, allowedRoles }) => {
       }
     }
   }, [user, loading, allowedRoles, router, hasRole]);
-
-  if (DEMO_BYPASS_AUTH) {
-    return children;
-  }
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
