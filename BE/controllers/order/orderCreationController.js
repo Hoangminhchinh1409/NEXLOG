@@ -5,6 +5,7 @@ const {
   ensureNexOrderCode,
   generateTrackingToken,
   saveOrderMeta,
+  recordOrderStatusHistory,
 } = require("../../services/orderHelperService");
 const {
   resolveAlsLocationIdIfValid,
@@ -18,6 +19,7 @@ const {
   validateDirectOrderInput,
   buildDirectOrderCargoRows,
 } = require("./orderCreationHelper");
+const { sendConsultationReceivedEmail } = require("../../services/emailService");
 
 // 2. KHÁCH HÀNG GỬI YÊU CẦU TƯ VẤN TỪ HOMEPAGE
 const createConsultationOrder = async (req, res) => {
@@ -40,7 +42,10 @@ const createConsultationOrder = async (req, res) => {
     // 1. Kiểm tra chặt chẽ dữ liệu đầu vào trước khi ghi DB (BUG-OF-01, BUG-OF-02, BUG-OF-04, BUG-OF-05, BUG-OF-06)
     const validated = validateConsultationOrderInput(req.body || {});
     if (validated.error) {
-      return res.status(400).json({ message: validated.error });
+      return res.status(400).json({
+        message: validated.error,
+        ...(validated.code ? { code: validated.code } : {}),
+      });
     }
 
     const {
@@ -91,10 +96,6 @@ const createConsultationOrder = async (req, res) => {
         : 500000
       : 0;
 
-    // 2. Tìm điều phối viên nhận đơn Web xoay vòng (Least Loaded Round-Robin)
-    const assignedDispatcherId = await getNextDispatcherForWebOrder();
-    const dispatcherBigId = BigInt(Number(assignedDispatcherId));
-
     const randomCode = ensureNexOrderCode(generateNexOrderCode());
     const token = generateTrackingToken();
 
@@ -135,8 +136,10 @@ const createConsultationOrder = async (req, res) => {
       },
     };
 
-    // 3. Thực thi toàn bộ tạo khách hàng, địa điểm, đơn hàng, các dòng hàng hóa, hải quan & metadata trong Transaction (BUG-OF-08)
+    // 3. Thực thi toàn bộ tạo khách hàng, phân công A6 dưới lock, địa điểm, đơn hàng, các dòng hàng hóa & metadata trong Transaction (BUG-OF-08)
     const createdOrderRaw = await prisma.$transaction(async (tx) => {
+      const assignedDispatcherId = await getNextDispatcherForWebOrder(tx);
+      const dispatcherBigId = BigInt(Number(assignedDispatcherId));
       // 3a. Tìm khách cũ chỉ theo MST hoặc Email (BUG-OF-03); nếu không có thì tạo khách mới với tax_code null nếu trống
       const lookupConditions = [
         { email: { equals: cleanCustomerEmail, mode: "insensitive" } },
@@ -232,12 +235,15 @@ const createConsultationOrder = async (req, res) => {
 
       // 3d. Insert từng dòng hàng hóa riêng biệt vào bảng order_cargos (BUG-OF-05, BUG-OF-06, BUG-OF-08)
       const cargoRows = buildConsultationCargoRows(orderRecord.id, validatedItems, {
+        declared_value: req.body.declared_value,
         declared_value_usd,
         notes,
       });
       for (const cargoRow of cargoRows) {
         await tx.order_cargos.create({ data: cargoRow });
       }
+      // (new) → DRAFT: ghi lịch sử trạng thái (SDS Table 13)
+      await recordOrderStatusHistory(orderRecord.id, "DRAFT", null, tx);
 
       // 3e. Ghi nhận dịch vụ hải quan vào extra_fees nếu khách hàng chọn (BUG-OF-07)
       if (isCustomsRequired) {
@@ -289,11 +295,38 @@ const createConsultationOrder = async (req, res) => {
 
     const createdOrder = serializePrisma(createdOrderRaw);
 
+    // 4. Gửi email xác nhận đã nhận yêu cầu (lỗi email không làm hỏng việc tạo đơn)
+    let confirmationEmailSent = false;
+    try {
+      const cargoSummary = (validatedItems || [])
+        .map((it) => {
+          const qty = it.package_count || it.quantity || 1;
+          return `${it.cargo_name} (${qty} ${it.package_unit || "Kiện"})`;
+        })
+        .join(", ");
+      const emailResult = await sendConsultationReceivedEmail({
+        customerEmail: cleanCustomerEmail,
+        customerName: cleanCustomerName,
+        orderCode: createdOrder.order_code,
+        shippingDirection: normalizedDirection,
+        pickupAddress: finalPickupAddress,
+        deliveryAddress: finalDeliveryAddress,
+        cargoSummary,
+        totalWeightKg: totalActualWeight,
+        customerPhone: cleanCustomerPhone,
+      });
+      confirmationEmailSent = Boolean(emailResult?.success);
+    } catch (emailErr) {
+      console.error("createConsultationOrder email warning:", emailErr);
+    }
+
     return res.status(201).json({
       message: "Đăng ký tư vấn thành công!",
       order: {
         id: createdOrder.id,
         order_id: createdOrder.order_code,
+        customer_email: cleanCustomerEmail,
+        confirmation_email_sent: confirmationEmailSent,
         customer_phone: cleanCustomerPhone,
         customer_tax_code: cleanTaxCode,
         customs_service_required: isCustomsRequired,
@@ -344,7 +377,10 @@ const createDirectOrder = async (req, res) => {
     // 1 & 2. Validate bắt buộc, định dạng & địa chỉ (BUG-DO-04, BUG-DO-05)
     const validation = validateDirectOrderInput(req.body);
     if (validation.error) {
-      return res.status(400).json({ message: validation.error });
+      return res.status(400).json({
+        message: validation.error,
+        ...(validation.code ? { code: validation.code } : {}),
+      });
     }
     const {
       parsedWeight,
@@ -488,6 +524,8 @@ const createDirectOrder = async (req, res) => {
       for (const cRow of cargoRows) {
         await tx.order_cargos.create({ data: cRow });
       }
+      // (new) → trạng thái ban đầu của đơn Dispatcher tạo: ghi lịch sử (SDS Table 13)
+      await recordOrderStatusHistory(orderRecord.id, orderRecord.status || "CONFIRMED", req.user?.id || null, tx);
 
       // 4.4 Lưu phụ phí dịch vụ hải quan nếu được tick chọn (BUG-DO-06)
       if (

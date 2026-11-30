@@ -45,7 +45,7 @@ export function useDriverWorkflowActions({
   const [refusalNote, setRefusalNote] = useState("");
 
   // Form Inputs for Extra Fee (BR-30)
-  const [feeType, setFeeType] = useState("Bốc xếp thêm");
+  const [feeType, setFeeType] = useState("SURCHARGE");
   const [feeAmount, setFeeAmount] = useState(200000);
   const [feeReason, setFeeReason] = useState("");
   const [feePhotoUrl, setFeePhotoUrl] = useState("");
@@ -234,7 +234,7 @@ export function useDriverWorkflowActions({
           message.warning(
             `Thời gian chờ ${res.waitingMinutes}p vượt hạn mức (${res.freeWaitingMinutes}p). Gợi ý phụ phí chờ: ${res.suggestedWaitingFee.toLocaleString("vi-VN")} đ`,
           );
-          setFeeType("Bốc xếp thêm");
+          setFeeType("WAITING");
           setFeeAmount(res.suggestedWaitingFee);
           setFeeReason(
             `Phí chờ bốc dỡ quá hạn ${res.waitingMinutes} phút tại điểm dừng #${currentStop?.sequence || ""}`,
@@ -392,9 +392,6 @@ export function useDriverWorkflowActions({
           activeStopTarget.id,
           payload,
         );
-        await driverApi.recordStopEvent(targetTrip.id, activeStopTarget.id, {
-          eventType: "Loading Done",
-        });
         message.success("Ghi nhận lấy hàng và niêm chì thành công!");
         await fetchDashboardData();
       }
@@ -412,7 +409,8 @@ export function useDriverWorkflowActions({
     if (!activeStopTarget || !targetTrip?.id) return;
     const isReturnToAls = isReturnWarehouseStop(activeStopTarget);
     const isExport =
-      !isReturnToAls && activeStopTarget.order?.order_type === "Export";
+      !isReturnToAls &&
+      String(activeStopTarget.order?.order_type || "").toUpperCase() === "EXPORT";
 
     if (isReturnToAls) {
       if (!unloadedCargoPhotoUrl?.trim() && !podPhotoUrl?.trim()) {
@@ -422,15 +420,22 @@ export function useDriverWorkflowActions({
         return;
       }
     } else if (isExport) {
-      if (!cutSealPhotoUrl || !unloadedCargoPhotoUrl) {
+      // BR-21: Export cần ảnh chì tại điểm giao + ảnh hàng đã dỡ; POD không bắt buộc
+      if (!cutSealPhotoUrl?.trim() || !unloadedCargoPhotoUrl?.trim()) {
         message.error(
-          "Hàng xuất khẩu bắt buộc chụp ảnh cắt chì và ảnh dỡ hàng",
+          "Hãy chụp đủ ảnh giao hàng theo quy định. Hàng Xuất khẩu cần ảnh niêm chì tại điểm giao và ảnh hàng đã dỡ.",
         );
         return;
       }
     } else {
-      if (!podPhotoUrl || !podPhotoUrl.trim()) {
-        message.error("Hãy chụp biên bản giao nhận đã ký (POD)");
+      if (
+        !cutSealPhotoUrl?.trim() ||
+        !unloadedCargoPhotoUrl?.trim() ||
+        !podPhotoUrl?.trim()
+      ) {
+        message.error(
+          "Hãy chụp đủ ảnh giao hàng theo quy định. Hàng Nhập khẩu cần ảnh niêm chì tại điểm giao, ảnh hàng đã dỡ và POD có chữ ký.",
+        );
         return;
       }
     }

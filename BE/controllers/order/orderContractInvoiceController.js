@@ -1,6 +1,6 @@
 const prisma = require('../../config/prisma');
 const { sendContractToCustomerEmail } = require('../../services/emailService');
-const { parseOrderMeta, saveOrderMeta } = require('../../services/orderHelperService');
+const { parseOrderMeta, saveOrderMeta, recordOrderStatusHistory } = require('../../services/orderHelperService');
 const { generateContractPdfBuffer } = require('../../services/pdfService');
 const cloudinaryService = require('../../services/cloudinaryService');
 const {
@@ -28,8 +28,13 @@ const uploadContractFile = async (req, res) => {
       return res.status(404).json({ message: 'Không tìm thấy đơn hàng' });
     }
 
-    // Không cho phép chỉnh sửa/tải lại nếu đơn đã bị hủy hoặc đóng
-    if (['CANCELLED', 'CLOSED'].includes(currentOrder.status)) {
+    // Không cho phép chỉnh sửa/tải lại nếu đơn đã bị hủy hoặc đóng (BR-11)
+    if (
+      currentOrder.is_closed ||
+      ['CANCELLED', 'CLOSED', 'DELIVERED', 'DELIVERED_EXCEPTION'].includes(
+        String(currentOrder.status || '').trim().toUpperCase()
+      )
+    ) {
       return res.status(400).json({
         message: 'Đơn hàng đã bị HỦY hoặc ĐÃ ĐÓNG, không thể thao tác tải lên hợp đồng nữa!'
       });
@@ -58,8 +63,20 @@ const uploadContractFile = async (req, res) => {
       meta.contract_file_data = resolvedContractUrl;
     }
 
+    // BR-08: Chỉ chuyển sang READY_FOR_PLANNING nếu CONFIRMED + có giá chốt > 0 + chứng từ đã APPROVED
+    const isDocsApproved =
+      String(currentOrder.document_status || '').trim().toUpperCase() === 'APPROVED' ||
+      Boolean(meta.web_workflow?.docs_approved_at);
+    const hasAgreedPrice = Number(currentOrder.agreed_price || 0) > 0;
+    const shouldMoveToReady =
+      isDocsApproved &&
+      hasAgreedPrice &&
+      String(currentOrder.status || '').trim().toUpperCase() === 'CONFIRMED';
+
     if (!meta.web_workflow) meta.web_workflow = {};
-    meta.web_workflow.stage = 'CONTRACT_SIGNED';
+    meta.web_workflow.stage = shouldMoveToReady
+      ? 'CONTRACT_SIGNED'
+      : 'CONTRACT_UPLOADED_PENDING_DOCS';
     meta.web_workflow.signed_contract = {
       signed_at: nowIso,
       signer_name: 'Hai bên ký trực tiếp (Bản Scan PDF)',
@@ -68,17 +85,12 @@ const uploadContractFile = async (req, res) => {
 
     await saveOrderMeta(currentOrder.id, meta);
 
-    // BUG-SYS-07: Chỉ chuyển sang READY_FOR_PLANNING nếu chứng từ đã được duyệt (APPROVED)
-    const shouldMoveToReady =
-      String(currentOrder.document_status || '').trim().toUpperCase() === 'APPROVED' ||
-      Boolean(meta.web_workflow?.docs_approved_at);
-
     const updatePayload = {
       signed_order_contract_file: file_name,
       updated_at: nowIso
     };
 
-    if (shouldMoveToReady && currentOrder.status === 'CONFIRMED') {
+    if (shouldMoveToReady) {
       updatePayload.status = 'READY_FOR_PLANNING';
       updatePayload.document_status = 'APPROVED';
       updatePayload.ready_for_planning_at = nowIso;
@@ -95,6 +107,9 @@ const uploadContractFile = async (req, res) => {
       console.error('uploadContractFile update error:', updateError);
       return res.status(500).json({ message: 'Lỗi khi cập nhật tệp hợp đồng vào CSDL', error: updateError.message });
     }
+    if (shouldMoveToReady) {
+      await recordOrderStatusHistory(currentOrder.id, 'READY_FOR_PLANNING', req.user?.id || null);
+    }
 
     return res.json({
       message: updatePayload.status === 'READY_FOR_PLANNING'
@@ -103,7 +118,8 @@ const uploadContractFile = async (req, res) => {
       contract_file: file_name,
       contract_uploaded: true,
       contract_uploaded_at: nowIso,
-      stage: 'CONTRACT_SIGNED',
+      stage: meta.web_workflow.stage,
+      status: updatedContractRow.status,
       web_workflow: meta.web_workflow,
       order: serializeOrderWithAliases(updatedContractRow)
     });

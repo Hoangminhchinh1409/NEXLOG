@@ -20,16 +20,30 @@ export function ConsultationReceiverSection({
           <Form.Item
             label={<span className="text-xs font-semibold">Tên người nhận hàng <span className="text-red-500">*</span></span>}
             name="receiver_name"
-            rules={[{ required: true, message: 'Nhập tên người nhận' }]}
+            rules={[
+              { required: true, message: 'Nhập tên người nhận' },
+              { max: 100, message: 'Tên người nhận tối đa 100 ký tự' }
+            ]}
             className="mb-0"
           >
-            <Input placeholder="Người nhận tại điểm giao" className="text-xs" />
+            <Input placeholder="Người nhận tại điểm giao" maxLength={100} className="text-xs" />
           </Form.Item>
 
           <Form.Item
             label={<span className="text-xs font-semibold">SĐT người nhận <span className="text-red-500">*</span></span>}
             name="receiver_phone"
-            rules={[{ required: true, message: 'Nhập SĐT người nhận' }]}
+            rules={[
+              { required: true, message: 'Nhập SĐT người nhận' },
+              {
+                validator: (_, val) => {
+                  if (!val) return Promise.resolve();
+                  const clean = String(val).trim().replace(/[\s.-]/g, '');
+                  return /^(0[35789])[0-9]{8}$/.test(clean)
+                    ? Promise.resolve()
+                    : Promise.reject(new Error('SĐT gồm 10 số, bắt đầu bằng 03/05/07/08/09'));
+                }
+              }
+            ]}
             className="mb-0"
           >
             <Input placeholder="SĐT liên hệ khi giao" className="text-xs" />
@@ -88,14 +102,14 @@ export function ConsultationReceiverSection({
           </div>
         )}
 
-        {/* TUỲ CHỌN TÁCH SANG NHIỀU XE TẢI NHỎ (DÀNH CHO ĐƯỜNG KHO HẸP / CẤM TẢI LỚN) */}
-        <div className="mt-3 p-3 bg-gradient-to-r from-indigo-50/80 to-purple-50/60 rounded-xl border border-indigo-200 space-y-2.5">
+        {/* TUỲ CHỌN TÁCH NHIỀU XE (NGÕ NHỎ / CẤM TẢI / HÀNG SIÊU TRỌNG VƯỢT TẢI 1 XE) */}
+        <div className="mt-3 p-3 bg-slate-50 rounded-xl border border-indigo-200 space-y-2.5">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <Form.Item name="request_split_trucks" valuePropName="checked" className="mb-0">
               <Checkbox className="text-xs font-bold text-indigo-950">
-                <span className="flex items-center gap-1.5">
+                  <span className="flex items-center gap-1.5">
                   <Split size={14} className="text-indigo-600 inline" />
-                  Yêu cầu chia đi nhiều xe tải nhỏ (Đường/kho hẹp, cấm xe tải trọng lớn)
+                  Yêu cầu tách nhiều xe
                 </span>
               </Checkbox>
             </Form.Item>
@@ -113,51 +127,54 @@ export function ConsultationReceiverSection({
                 <div className="pt-2 border-t border-indigo-150 space-y-2.5 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <Form.Item
-                      label={<span className="text-xs font-semibold">Loại xe tải nhỏ mong muốn:</span>}
+                      label={<span className="text-xs font-semibold">Loại xe mong muốn cho mỗi chuyến tách:</span>}
                       name="split_target_vehicle"
                       initialValue="TRUCK_2.5T"
                       className="mb-0"
                     >
                       <Select className="text-xs w-full">
-                        <Option value="TRUCK_1.25T">🚐 Xe tải 1.25 tấn</Option>
-                        <Option value="TRUCK_1.5T">🚐 Xe tải 1.5 tấn</Option>
-                        <Option value="TRUCK_2.5T">🚛 Xe tải 2.5 tấn</Option>
-                        <Option value="TRUCK_3.5T">🚛 Xe tải 3.5 tấn</Option>
+                        <Option value="TRUCK_1.25T">Xe tải 1.25 tấn</Option>
+                        <Option value="TRUCK_1.5T">Xe tải 1.5 tấn</Option>
+                        <Option value="TRUCK_2.5T">Xe tải 2.5 tấn</Option>
+                        <Option value="TRUCK_3.5T">Xe tải 3.5 tấn</Option>
+                        <Option value="TRUCK_5T">Xe tải 5 tấn</Option>
+                        <Option value="TRUCK_8T">Xe tải 8 tấn</Option>
+                        <Option value="CONTAINER_20">Container 20ft</Option>
+                        <Option value="CONTAINER_40">Container 40ft</Option>
                       </Select>
                     </Form.Item>
 
                     <Form.Item
-                      label={<span className="text-xs font-semibold">Số lượng xe dự kiến:</span>}
+                      label={<span className="text-xs font-semibold">Số lượng xe cần tách:</span>}
                       name="split_truck_count"
                       initialValue={2}
                       className="mb-0"
                     >
-                      <Select className="text-xs w-full">
-                        <Option value={2}>2 xe nhỏ</Option>
-                        <Option value={3}>3 xe nhỏ</Option>
-                        <Option value={4}>4 xe nhỏ</Option>
-                      </Select>
+                      <InputNumber min={2} max={10} precision={0} className="w-full text-xs" />
                     </Form.Item>
                   </div>
 
                   <Form.Item
-                    label={<span className="text-xs font-semibold">Lý do cần đi nhiều xe nhỏ:</span>}
+                    label={<span className="text-xs font-semibold">Lý do tách nhiều xe:</span>}
                     name="split_reason"
                     initialValue="Cổng kho / cung đường vào kho hẹp, xe to không vào được"
                     className="mb-0"
                   >
                     <Select className="text-xs w-full">
                       <Option value="Cổng kho / cung đường vào kho hẹp, xe to không vào được">
-                        Đường/cổng kho hẹp, cấm xe to
+                        Ngõ nhỏ / cổng kho hẹp, xe lớn không vào được
+                      </Option>
+                      <Option value="Khối lượng lô hàng lớn vượt tải trọng tối đa 1 xe/container">
+                        Khối lượng hàng lớn vượt tải trọng 1 xe
                       </Option>
                       <Option value="Tuyến đường có biển giới hạn tải trọng xe trên 2.5T - 5T">
                         Tuyến đường giới hạn tải trọng
                       </Option>
                       <Option value="Quy định khung giờ cấm xe tải trọng lớn vào khu vực nội thành">
-                        Khung giờ cấm xe tải trọng lớn
+                        Khung giờ cấm xe tải trọng lớn vào nội thành
                       </Option>
                       <Option value="Cần giao hàng chia nhỏ về các kho nhánh khác nhau">
-                        Giao chia nhỏ về các kho nhánh
+                        Cần chia nhỏ giao về nhiều kho nhánh khác nhau
                       </Option>
                     </Select>
                   </Form.Item>
@@ -165,7 +182,7 @@ export function ConsultationReceiverSection({
                   <div className="p-2 bg-indigo-100/70 rounded-lg text-[11px] text-indigo-900 flex items-start gap-1.5">
                     <Info size={14} className="text-indigo-600 shrink-0 mt-0.5" />
                     <span>
-                      Hệ thống sẽ chuyển thông tin chia xe cho <b>Điều phối viên ALS</b>. Điều phối viên sẽ tính toán phương án phân bổ và biểu phí tối ưu nhất cho quý khách trước khi chốt đơn.
+                      Hệ thống sẽ chuyển phương án tách <b>N xe</b> sang Điều phối viên ALS để hiển thị đủ N sơ đồ xếp hàng 3D, phân bổ N xe và N tài xế tương ứng.
                     </span>
                   </div>
                 </div>
@@ -268,6 +285,7 @@ export function ConsultationCargoSection({
                     <div className="text-[11px] font-medium text-gray-600 mb-1">Số lượng</div>
                     <InputNumber 
                       min={1} 
+                      precision={0}
                       placeholder="Số lượng"
                       value={item.package_count} 
                       onChange={(val) => handleUpdateCargoItem(item.id, 'package_count', val)}
@@ -340,9 +358,29 @@ export function ConsultationCargoSection({
                   ✓ Hàng rời xếp theo trọng tải xe (Không đo kích thước DxRxC)
                 </div>
               )}
+
+              <div className="mt-2 pt-2 border-t border-gray-100">
+                <span className="text-[10px] text-gray-500 block mb-1">
+                  Giá trị hàng khai báo (VNĐ - tùy chọn, căn cứ bảo hiểm/bồi thường):
+                </span>
+                <InputNumber
+                  min={0}
+                  step={1000000}
+                  placeholder="VD: 100,000,000"
+                  formatter={(v) => (v ? `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '')}
+                  parser={(v) => (v ? v.replace(/,/g, '') : '')}
+                  value={item.declared_value}
+                  onChange={(val) => handleUpdateCargoItem(item.id, 'declared_value', val)}
+                  className="w-full text-xs"
+                />
+              </div>
             </div>
           );
         })}
+
+        <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+          Lưu ý: NEXLOG không nhận vận chuyển hàng nguy hiểm hoặc chất dễ cháy nổ. Đối với lô hàng khối lượng lớn vượt tải trọng 01 phương tiện hoặc địa điểm có ngõ hẹp, hệ thống hỗ trợ tách nhiều xe và phân bổ sơ đồ xếp hàng riêng cho từng xe.
+        </div>
 
         {/* Tổng kết quy cách toàn bộ lô hàng */}
         <div className="p-3 bg-indigo-50/70 rounded-xl border border-indigo-100 flex flex-wrap items-center justify-between text-xs text-indigo-900">

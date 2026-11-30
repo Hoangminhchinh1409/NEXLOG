@@ -1,9 +1,12 @@
 const {
+  sendConsultationReceivedEmail,
   sendOrderPriceConfirmationEmail,
   sendDocumentRejectionEmail,
   sendContractSigningEmail,
   sendPasswordResetEmail,
-  sendContractToCustomerEmail
+  sendContractToCustomerEmail,
+  sendOrderCancellationEmail,
+  sendExtraFeeNotificationEmail
 } = require('./email/emailOrderTemplates');
 
 const {
@@ -14,6 +17,7 @@ const {
 } = require('./email/emailClaimTemplates');
 
 module.exports = {
+  sendConsultationReceivedEmail,
   sendOrderPriceConfirmationEmail,
   sendDocumentRejectionEmail,
   sendContractSigningEmail,
@@ -22,5 +26,7 @@ module.exports = {
   sendIncidentCompensationApprovalEmail,
   sendIncidentCompensationRejectionEmail,
   sendClaimPaymentRecordedEmail,
-  sendIncidentCargoAffectedEmail
+  sendIncidentCargoAffectedEmail,
+  sendOrderCancellationEmail,
+  sendExtraFeeNotificationEmail
 };

@@ -37,7 +37,7 @@ export default function OrderFormCargoSection({
           const volM3 = (!isBulk && item.length_cm && item.width_cm && item.height_cm)
             ? ((item.length_cm * item.width_cm * item.height_cm) / 1000000).toFixed(2)
             : null;
-          const dimWeightKg = volM3 ? (volM3 * 167).toFixed(1) : null;
+          const dimWeightKg = volM3 ? (volM3 * 200).toFixed(1) : null;
 
           return (
             <div key={item.id} className="p-3 bg-gray-50/90 rounded-xl border border-gray-200 relative group">
@@ -142,7 +142,7 @@ export default function OrderFormCargoSection({
                     <span className="text-[11px] text-gray-500">Kích thước (Dài x Rộng x Cao) - Đơn vị: cm:</span>
                     {volM3 && (
                       <span className="text-[11px] text-indigo-600 font-medium">
-                        Thể tích: <b>{volM3} m³</b> • Quy đổi thể tích (IATA): <b>{dimWeightKg} kg</b>
+                        Thể tích: <b>{volM3} m³</b> • Quy đổi thể tích (÷5000): <b>{dimWeightKg} kg</b>
                       </span>
                     )}
                   </div>
@@ -171,9 +171,29 @@ export default function OrderFormCargoSection({
                   </div>
                 </div>
               )}
+
+              <div className="mt-2.5 pt-2 border-t border-dashed border-gray-200">
+                <label className="text-[11px] font-semibold text-gray-600 block mb-1">
+                  Giá trị hàng khai báo (VNĐ - tùy chọn, làm căn cứ bồi thường BR-27)
+                </label>
+                <InputNumber
+                  className="w-full text-xs"
+                  placeholder="VD: 150,000,000"
+                  min={0}
+                  step={1000000}
+                  formatter={(v) => (v ? `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '')}
+                  parser={(v) => (v ? v.replace(/,/g, '') : '')}
+                  value={item.declared_value}
+                  onChange={(val) => updateCargoItem(item.id, 'declared_value', val)}
+                />
+              </div>
             </div>
           );
         })}
+
+        <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+          Lưu ý: Hệ thống <b>không nhận vận chuyển hàng nguy hiểm / chất dễ cháy nổ</b>. Lô hàng khối lượng lớn vượt tải 01 xe hoặc cần xe nhỏ vào ngõ hẹp có thể tách nhiều xe.
+        </div>
 
         {/* Tổng kết */}
         <div className="bg-indigo-50/70 p-2.5 rounded-xl border border-indigo-100 flex flex-wrap items-center justify-between text-xs">

@@ -1,5 +1,4 @@
 import { fetchWithAuth, fetchWithoutAuth } from './apiClient';
-import { API_URL } from './apiConfig';
 
 const ORDERS_CACHE_TTL_MS = 15000;
 const ordersCache = new Map();
@@ -174,6 +173,24 @@ export const orderApi = {
     return data;
   },
 
+  // 8b.1 Chuyển đơn sang Tắc thông quan / Lưu kho chờ bổ sung chứng từ (+ tùy chọn rút xe về & ghi nhận phụ phí)
+  putOrderOnCustomsHold: async (orderId, payload = {}) => {
+    const data = await fetchWithoutAuth(`/orders/${orderId}/customs-hold`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return data;
+  },
+
+  // 8b.2 Tiếp tục đơn sau khi thông quan xong hoặc Lên chuyến giao lại từ Kho ALS (xe mới, tài xế mới, chì mới)
+  resumeOrderFromHold: async (orderId, payload = {}) => {
+    const data = await fetchWithoutAuth(`/orders/${orderId}/resume-from-hold`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return data;
+  },
+
   // 8c. Lấy danh sách hệ thống kho ALS
   getAlsWarehouses: async () => {
     try {
@@ -186,12 +203,27 @@ export const orderApi = {
   },
 
   // 9. Khách hàng: Lấy chi tiết đơn hàng qua Token bí mật gửi qua Gmail
-  getOrderByToken: async (token) => {
+  getOrderByToken: async (token, view = 'portal') => {
     try {
-      const data = await fetchWithoutAuth(`/orders/customer-view/${token}`);
+      const data = await fetchWithoutAuth(`/orders/customer-view/${encodeURIComponent(token)}?view=${encodeURIComponent(view)}`);
       return data.order;
     } catch (error) {
       console.error('orderApi.getOrderByToken Error:', error);
+      throw error;
+    }
+  },
+
+  // 9b. Khách hàng: Tra cứu đơn hàng 2FA + Captcha tại Trang chủ (Mã đơn + SĐT/Email - BR-24)
+  // Trả về { order } — chỉ trạng thái và mốc hành trình (BR-24)
+  publicQuickLookupOrder: async ({ order_code, contact, captcha_code, captcha_token }) => {
+    try {
+      const data = await fetchWithoutAuth('/orders/public-quick-lookup', {
+        method: 'POST',
+        body: JSON.stringify({ order_code, contact, captcha_code, captcha_token })
+      });
+      return { order: data.order };
+    } catch (error) {
+      console.error('orderApi.publicQuickLookupOrder Error:', error);
       throw error;
     }
   },
@@ -376,22 +408,28 @@ export const orderApi = {
     }
   },
 
-  // 18. Khách hàng: Lấy mã Captcha tra cứu hóa đơn (Public)
-  getPublicInvoiceCaptcha: async () => {
-    return fetchWithoutAuth('/orders/public-invoice-captcha');
+  // 18. Khách hàng: Lấy mã Captcha cho tra cứu nhanh đơn hàng trên Trang chủ (Public)
+  getPublicCaptcha: async () => {
+    return fetchWithoutAuth('/orders/public-captcha');
   },
 
-  // 19. Khách hàng: Tra cứu hóa đơn điện tử công khai (Public)
-  lookupPublicInvoice: async (payload) => {
-    return fetchWithoutAuth('/orders/public-invoice-lookup', {
+  // 21. Điều phối viên: Cập nhật trạng thái đơn hàng đã giao Vendor thủ công (BF-02/BF-03)
+  updateVendorOrderStatus: async (orderId, payload) => {
+    const data = await fetchWithoutAuth(`/orders/${orderId}/vendor-status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+    invalidateOrdersCache();
+    return data;
+  },
+
+  // 22. Điều phối viên: Ghi nhận phụ phí phát sinh vào đơn hàng (BR-11/BR-23)
+  addOrderExtraFee: async (orderId, payload) => {
+    const data = await fetchWithoutAuth(`/orders/${orderId}/extra-fees`, {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-  },
-
-  // 20. Khách hàng: Tạo URL tải / xem file PDF hoặc XML hóa đơn (Public)
-  getPublicInvoiceFileUrl: (downloadToken, format = 'pdf') => {
-    const safeFormat = format === 'xml' ? 'xml' : 'pdf';
-    return `${API_URL}/orders/public-invoice-file/${encodeURIComponent(downloadToken)}?format=${safeFormat}`;
+    invalidateOrdersCache();
+    return data;
   }
 };

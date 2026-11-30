@@ -226,12 +226,22 @@ const recordPickup = async (userId, tripId, stopId, pickupData) => {
     return { success: true, message: "Hành động đã được ghi nhận trước đó" };
   }
 
-  // 1. Kiểm tra các trường bắt buộc
-  if (!seal_photo_url || !seal_number || !seal_number.trim()) {
+  // 1. Kiểm tra các trường bắt buộc (BR-20 / MSG13: đủ 3 ảnh + số chì)
+  if (
+    !cargo_photo_url ||
+    !String(cargo_photo_url).trim() ||
+    !loaded_cargo_photo_url ||
+    !String(loaded_cargo_photo_url).trim() ||
+    !seal_photo_url ||
+    !String(seal_photo_url).trim() ||
+    !seal_number ||
+    !seal_number.trim()
+  ) {
     const error = new Error(
-      "Hãy chụp rõ số chì và biển số xe, rồi nhập số chì",
+      "Vui lòng chụp đủ 3 ảnh (hàng trước bốc, hàng đã xếp lên xe, số chì + biển số) và nhập số chì",
     );
     error.statusCode = 400;
+    error.code = "MSG13";
     throw error;
   }
 
@@ -277,6 +287,17 @@ const recordPickup = async (userId, tripId, stopId, pickupData) => {
     error.statusCode = 400;
     throw error;
   }
+  if (stop.order_id) {
+    const stopOrder = await prisma.orders.findUnique({
+      where: { id: BigInt(stop.order_id) },
+      select: { status: true },
+    });
+    if (String(stopOrder?.status || "").trim().toUpperCase() === "CANCELLED") {
+      const error = new Error("Đơn hàng của điểm dừng này đã bị hủy, không thể ghi nhận bốc hàng.");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
 
   const uploadFolder = `nexlog/trips/${tripId}/pickup`;
   const [resolvedCargoUrl, resolvedLoadedUrl, resolvedSealUrl] =
@@ -288,6 +309,9 @@ const recordPickup = async (userId, tripId, stopId, pickupData) => {
       ),
       cloudinaryService.uploadDataUriIfNeeded(seal_photo_url, uploadFolder),
     ]);
+
+  // BR-27 Clock validation
+  const { time: pickupRecordedTime, timeFlagged: pickupTimeFlagged } = validatePhoneTime(phoneTime);
 
   // 3. Cập nhật thông tin điểm bốc hàng
   const updatedStop = await driverModel.updateTripStop(stopId, {
@@ -303,7 +327,7 @@ const recordPickup = async (userId, tripId, stopId, pickupData) => {
     tripStopId: stopId,
     driverId: profile.id,
     eventType: "Loading Done",
-    phoneTime: phoneTime || new Date().toISOString(),
+    phoneTime: pickupRecordedTime,
     latitude: phoneLat,
     longitude: phoneLng,
     payload: {
@@ -313,8 +337,56 @@ const recordPickup = async (userId, tripId, stopId, pickupData) => {
       seal_photo_url: resolvedSealUrl,
       loaded_packages: parsedPackages,
       loaded_weight: parsedWeight,
+      time_flagged: pickupTimeFlagged,
     },
   });
+
+  // 4.1. Lưu bằng chứng bốc hàng & niêm phong chì vào bảng delivery_evidences
+  try {
+    const pickupEvidences = [];
+    const capTime = new Date(pickupRecordedTime);
+    if (resolvedCargoUrl) {
+      pickupEvidences.push({
+        trip_stop_id: BigInt(stopId),
+        order_id: stop.order_id ? BigInt(stop.order_id) : null,
+        type: "CargoPhoto",
+        file_link: resolvedCargoUrl.slice(0, 255),
+        seal_number: seal_number.trim().slice(0, 30),
+        captured_time: capTime,
+        latitude: phoneLat,
+        longitude: phoneLng,
+      });
+    }
+    if (resolvedLoadedUrl) {
+      pickupEvidences.push({
+        trip_stop_id: BigInt(stopId),
+        order_id: stop.order_id ? BigInt(stop.order_id) : null,
+        type: "LoadedCargo",
+        file_link: resolvedLoadedUrl.slice(0, 255),
+        seal_number: seal_number.trim().slice(0, 30),
+        captured_time: capTime,
+        latitude: phoneLat,
+        longitude: phoneLng,
+      });
+    }
+    if (resolvedSealUrl) {
+      pickupEvidences.push({
+        trip_stop_id: BigInt(stopId),
+        order_id: stop.order_id ? BigInt(stop.order_id) : null,
+        type: "Seal",
+        file_link: resolvedSealUrl.slice(0, 255),
+        seal_number: seal_number.trim().slice(0, 30),
+        captured_time: capTime,
+        latitude: phoneLat,
+        longitude: phoneLng,
+      });
+    }
+    if (pickupEvidences.length > 0 && prisma.delivery_evidences?.createMany) {
+      await prisma.delivery_evidences.createMany({ data: pickupEvidences });
+    }
+  } catch (evErr) {
+    console.warn("[recordPickup] Error inserting delivery_evidences:", evErr.message);
+  }
 
   // 5. Cập nhật đơn hàng liên kết sang PICKED_UP
   if (stop.order_id) {
@@ -402,7 +474,7 @@ const recordDelivery = async (userId, tripId, stopId, deliveryData) => {
   const isReturnToAls = isReturnWarehouseStop(stop);
   const isExport =
     !isReturnToAls &&
-    (stop.order?.order_type === "Export" || !!cut_seal_photo_url);
+    String(stop.order?.order_type || "").trim().toUpperCase() === "EXPORT";
 
   if (isReturnToAls) {
     const returnPhoto =
@@ -414,20 +486,30 @@ const recordDelivery = async (userId, tripId, stopId, deliveryData) => {
         "Vui lòng chụp ảnh hàng hóa đã hạ xuống Kho ALS lưu giữ",
       );
       error.statusCode = 400;
+      error.code = "MSG15";
       throw error;
     }
   } else if (isExport) {
-    if (!cut_seal_photo_url || !unloaded_cargo_photo_url) {
+    // BR-21: Export cần ảnh chì tại điểm giao (nguyên hoặc đã cắt) + ảnh hàng đã dỡ; POD không bắt buộc
+    if (!cut_seal_photo_url?.trim() || !unloaded_cargo_photo_url?.trim()) {
       const error = new Error(
-        "Hàng xuất khẩu bắt buộc chụp ảnh cắt chì và ảnh dỡ hàng",
+        "Hãy chụp đủ ảnh giao hàng theo quy định. Hàng Xuất khẩu cần ảnh niêm chì tại điểm giao và ảnh hàng đã dỡ.",
       );
       error.statusCode = 400;
+      error.code = "MSG15";
       throw error;
     }
   } else {
-    if (!pod_photo_url || !pod_photo_url.trim()) {
-      const error = new Error("Hãy chụp biên bản giao nhận đã ký");
+    if (
+      !cut_seal_photo_url?.trim() ||
+      !unloaded_cargo_photo_url?.trim() ||
+      !pod_photo_url?.trim()
+    ) {
+      const error = new Error(
+        "Hãy chụp đủ ảnh giao hàng theo quy định. Hàng Nhập khẩu cần ảnh niêm chì tại điểm giao, ảnh hàng đã dỡ và POD có chữ ký.",
+      );
       error.statusCode = 400;
+      error.code = "MSG15";
       throw error;
     }
   }
@@ -449,6 +531,9 @@ const recordDelivery = async (userId, tripId, stopId, deliveryData) => {
       ),
     ]);
 
+  // BR-27 Clock validation
+  const { time: deliveryRecordedTime, timeFlagged: deliveryTimeFlagged } = validatePhoneTime(phoneTime);
+
   // 2. Cập nhật thông tin điểm giao hàng
   const updatedStop = await driverModel.updateTripStop(stopId, {
     status: "Done",
@@ -463,7 +548,7 @@ const recordDelivery = async (userId, tripId, stopId, deliveryData) => {
     tripStopId: stopId,
     driverId: profile.id,
     eventType: "Left",
-    phoneTime: phoneTime || new Date().toISOString(),
+    phoneTime: deliveryRecordedTime,
     latitude: phoneLat,
     longitude: phoneLng,
     payload: {
@@ -473,6 +558,7 @@ const recordDelivery = async (userId, tripId, stopId, deliveryData) => {
       receiver_name: receiver_name?.trim() || null,
       documents_handed_over: !!documents_handed_over,
       extra_fees,
+      time_flagged: deliveryTimeFlagged,
     },
   });
 
@@ -480,7 +566,7 @@ const recordDelivery = async (userId, tripId, stopId, deliveryData) => {
   if (resolvedPodUrl || resolvedCutSealUrl || resolvedUnloadedUrl) {
     try {
       const evidencesToInsert = [];
-      const nowDate = new Date();
+      const nowDate = new Date(deliveryRecordedTime);
       if (resolvedPodUrl) {
         evidencesToInsert.push({
           trip_stop_id: BigInt(stopId),
@@ -561,7 +647,7 @@ const recordDelivery = async (userId, tripId, stopId, deliveryData) => {
   // 5. Kiểm tra xem có phải điểm dừng cuối cùng của chuyến không
   const allStops = trip.stops || [];
   const remainingIncompleteStops = allStops.filter(
-    (s) => s.id !== stopId && s.status !== "Done",
+    (s) => s.id !== stopId && !["DONE", "COMPLETED"].includes(String(s.status || "").trim().toUpperCase()),
   );
 
   let isTripCompleted = false;
@@ -693,6 +779,39 @@ const recordStopEvent = async (
     time_flagged: timeFlagged,
   };
 
+  // Hỗ trợ ghi nhận ảnh & số chì mới tại điểm dừng trung chuyển (Transit stop)
+  const rawNewSealNumber = payload?.new_seal_number || payload?.newSealNumber || null;
+  const rawNewSealPhoto = payload?.new_seal_photo_url || payload?.newSealPhotoUrl || null;
+  if (rawNewSealNumber || rawNewSealPhoto) {
+    let resolvedTransitSealUrl = null;
+    if (rawNewSealPhoto && String(rawNewSealPhoto).trim()) {
+      resolvedTransitSealUrl = await cloudinaryService.uploadDataUriIfNeeded(
+        String(rawNewSealPhoto).trim(),
+        `nexlog/trips/${tripId}/transit`,
+      );
+      eventPayload.new_seal_photo_url = resolvedTransitSealUrl;
+    }
+    if (rawNewSealNumber) {
+      eventPayload.new_seal_number = String(rawNewSealNumber).trim();
+    }
+    if (resolvedTransitSealUrl && prisma.delivery_evidences?.create) {
+      await prisma.delivery_evidences
+        .create({
+          data: {
+            trip_stop_id: BigInt(stopId),
+            order_id: stop.order_id ? BigInt(stop.order_id) : null,
+            type: "TransitSeal",
+            file_link: resolvedTransitSealUrl.slice(0, 255),
+            seal_number: rawNewSealNumber ? String(rawNewSealNumber).trim().slice(0, 30) : null,
+            captured_time: new Date(recordedTime),
+            latitude: phoneLat,
+            longitude: phoneLng,
+          },
+        })
+        .catch(() => {});
+    }
+  }
+
   let waitingMinutes = 0;
   let suggestedWaitingFee = 0;
   let freeWaitingMinutes = 60;
@@ -770,7 +889,9 @@ const recordStopEvent = async (
     }
 
     const remainingStops =
-      trip.stops?.filter((s) => s.id !== stopId && s.status !== "Done") || [];
+      trip.stops?.filter(
+        (s) => s.id !== stopId && !["DONE", "COMPLETED"].includes(String(s.status || "").trim().toUpperCase()),
+      ) || [];
     const hasUnclosedRefusedOrder = (trip.stops || []).some((s) => {
       if (s.id === stopId && isReturnWarehouseStop(stop)) return false;
       const st = String(s.order?.status || "")

@@ -27,6 +27,11 @@ export function OrderDetailsModalTitle({ order, hasRejectedDocs, isDocsApprovedS
             Nguồn: Hotline / Trực tiếp
           </Tag>
         )}
+        {order.customs_service_required && (
+          <Tag color="cyan" className="font-semibold text-xs rounded-full px-3 py-0.5">
+            Dịch vụ hải quan
+          </Tag>
+        )}
         <Tag
           color={
             order.status === 'DELIVERED'
@@ -106,6 +111,98 @@ export function OrderDetailsModalTitle({ order, hasRejectedDocs, isDocsApprovedS
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+export function OrderDetailsModalFooter({
+  order,
+  isClosed,
+  readOnly,
+  onCancel,
+  savingPrice,
+  handleConfirmPriceAndOrder,
+  isDocsApprovedStage,
+  confirmingDocs,
+  hasRejectedDocs,
+  handleConfirmAllDocuments,
+  contractUploaded,
+  uploadingContract,
+  onClickUploadScannedContract,
+  onClickPlanTrip,
+  onClickCancelOrder
+}) {
+  if (isClosed || readOnly) {
+    return (
+      <Button key="close" type="primary" onClick={onCancel}>
+        Đóng
+      </Button>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <Button key="close" onClick={onCancel}>
+        Đóng
+      </Button>
+      {order.status === 'DRAFT' && (
+        <Button
+          key="confirmPrice"
+          type="primary"
+          loading={savingPrice}
+          className="bg-indigo-600 hover:bg-indigo-700 font-semibold"
+          onClick={handleConfirmPriceAndOrder}
+        >
+          Chốt giá &amp; Xác nhận đơn
+        </Button>
+      )}
+      {order.status === 'CONFIRMED' && !isDocsApprovedStage && (
+        <Button
+          key="confirmDocs"
+          type="primary"
+          loading={confirmingDocs}
+          disabled={hasRejectedDocs}
+          className={
+            hasRejectedDocs
+              ? 'font-semibold'
+              : 'bg-emerald-600 hover:bg-emerald-700 font-semibold'
+          }
+          onClick={handleConfirmAllDocuments}
+        >
+          {hasRejectedDocs
+            ? 'Chờ khách tải lại chứng từ bị từ chối'
+            : order.source === 'HOMEPAGE'
+              ? 'Duyệt chứng từ & Chuyển sang đính kèm Hợp đồng PDF'
+              : 'Xác nhận chứng từ & Chuyển sang Hợp đồng PDF'}
+        </Button>
+      )}
+      {order.status === 'CONFIRMED' && isDocsApprovedStage && !contractUploaded && (
+        <Button
+          key="uploadScannedContract"
+          type="primary"
+          loading={uploadingContract}
+          className="bg-indigo-600 hover:bg-indigo-700 font-semibold"
+          onClick={onClickUploadScannedContract}
+        >
+          Đính kèm hợp đồng đã scan (PDF)
+        </Button>
+      )}
+      {order.status === 'READY_FOR_PLANNING' && (
+        <Button
+          key="planTrip"
+          type="primary"
+          icon={<ArrowUpRight size={14} />}
+          className="bg-[#7367f0] hover:bg-[#5e50ee] font-semibold"
+          onClick={onClickPlanTrip}
+        >
+          Chuyển sang Xếp chuyến &amp; Điều xe
+        </Button>
+      )}
+      {['DRAFT', 'CONFIRMED', 'READY_FOR_PLANNING', 'ASSIGNED', 'ACCEPTED'].includes(order.status) && (
+        <Button key="cancel" danger onClick={onClickCancelOrder}>
+          Hủy đơn
+        </Button>
+      )}
     </div>
   );
 }

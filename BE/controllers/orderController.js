@@ -17,11 +17,10 @@ const {
 const {
   getAllOrders,
   getOrderByToken,
+  publicQuickLookupOrder,
   submitGuestClaimByToken,
   confirmGuestClaimPayment,
-  getPublicInvoiceCaptcha,
-  lookupPublicInvoice,
-  downloadPublicInvoiceFile
+  getPublicCaptcha
 } = require('./order/orderQueryController');
 
 const {
@@ -48,8 +47,16 @@ const {
   cancelOrder,
   closeOrder,
   splitOrder,
-  redirectOrderToAlsWarehouse
+  redirectOrderToAlsWarehouse,
+  updateVendorOrderStatus,
+  handleVendorStatusWebhook,
+  recordDispatcherExtraFee
 } = require('./order/orderWorkflowController');
+
+const {
+  putOrderOnCustomsHold,
+  resumeOrderFromHoldOrWarehouse
+} = require('./order/orderExtraFeeWarehouseController');
 
 module.exports = {
   // Helpers
@@ -60,11 +67,10 @@ module.exports = {
   // Query
   getAllOrders,
   getOrderByToken,
+  publicQuickLookupOrder,
   submitGuestClaimByToken,
   confirmGuestClaimPayment,
-  getPublicInvoiceCaptcha,
-  lookupPublicInvoice,
-  downloadPublicInvoiceFile,
+  getPublicCaptcha,
 
   // Creation
   createConsultationOrder,
@@ -88,5 +94,10 @@ module.exports = {
   cancelOrder,
   closeOrder,
   splitOrder,
-  redirectOrderToAlsWarehouse
+  redirectOrderToAlsWarehouse,
+  updateVendorOrderStatus,
+  handleVendorStatusWebhook,
+  recordDispatcherExtraFee,
+  putOrderOnCustomsHold,
+  resumeOrderFromHoldOrWarehouse
 };

@@ -1,5 +1,4 @@
 import { useState, useMemo, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import { Modal, Form, Input, Checkbox, Button, message, Result } from 'antd';
 import { Send, User, ShieldCheck } from 'lucide-react';
 import { orderApi } from '../../api/orderApi';
@@ -18,7 +17,6 @@ import { validateVietnamAddressText } from '../common/LocationSearchInput';
 const CUSTOMS_SERVICE_FEE = 500000;
 
 const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
-  const router = useRouter();
   const [form] = Form.useForm();
   const [submittedOrder, setSubmittedOrder] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -272,34 +270,57 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
           message.error(`Vui lòng nhập tên hàng hóa cho mặt hàng #${i + 1}`);
           return;
         }
+        if (it.cargo_name.trim().length > 255) {
+          message.error(`Tên hàng hóa cho mặt hàng #${i + 1} quá dài (tối đa 255 ký tự)`);
+          return;
+        }
         if (!it.cargo_type) {
           message.error(`Vui lòng chọn loại hàng cho mặt hàng #${i + 1}`);
           return;
         }
-        if (!it.weight || it.weight <= 0) {
+        if (!it.weight || Number(it.weight) <= 0) {
           message.error(`Vui lòng nhập trọng lượng hợp lệ cho mặt hàng #${i + 1}`);
+          return;
+        }
+        if (it.package_count !== null && it.package_count !== undefined && it.package_count !== '') {
+          const qtyNum = Number(it.package_count);
+          if (!Number.isInteger(qtyNum) || qtyNum < 1) {
+            message.error(`Số lượng cho mặt hàng #${i + 1} phải là số nguyên >= 1`);
+            return;
+          }
+        }
+      }
+
+      const phoneRegex = /^(0[35789])[0-9]{8}$/;
+      const cleanCustomerPhone = String(formValues.customer_phone || '').trim().replace(/[\s.-]/g, '');
+      if (!phoneRegex.test(cleanCustomerPhone)) {
+        message.error('Số điện thoại khách hàng không hợp lệ (gồm 10 chữ số, bắt đầu bằng 03/05/07/08/09)');
+        return;
+      }
+      const cleanReceiverPhone = String(formValues.receiver_phone || '').trim().replace(/[\s.-]/g, '');
+      if (!phoneRegex.test(cleanReceiverPhone)) {
+        message.error('Số điện thoại người nhận hàng không hợp lệ (gồm 10 chữ số, bắt đầu bằng 03/05/07/08/09)');
+        return;
+      }
+      if (formValues.customer_tax_code && String(formValues.customer_tax_code).trim()) {
+        const cleanTax = String(formValues.customer_tax_code).trim();
+        if (!/^[0-9]{10}(-[0-9]{3})?$|^[0-9]{13}$/.test(cleanTax)) {
+          message.error('Mã số thuế phải gồm 10 hoặc 13 chữ số');
+          return;
+        }
+      }
+      if (shippingDirection === 'EXPORT' && formValues.flight_datetime) {
+        const flightDt = new Date(formValues.flight_datetime);
+        if (Number.isNaN(flightDt.getTime()) || flightDt.getTime() < Date.now()) {
+          message.error('Lịch bay dự kiến của đơn xuất khẩu không được ở quá khứ');
           return;
         }
       }
 
-      // Validate tải trọng xe: Trọng lượng hàng không được vượt quá tải trọng tối đa của loại xe đã chọn
-      const selectedVehicleKey = formValues.vehicle_type_required || 'TRUCK_2.5T';
-      const vehicleSpec = getVehicleSpecByKey(selectedVehicleKey);
+      // Cho phép tiếp nhận lô hàng lớn (> 4.000 kg) và tự động tính số xe cần tách nếu vượt tải trọng 1 xe
       const effectiveWeight = Math.max(parseFloat(totals.actualWeight) || 0, parseFloat(totals.chargeableWeight) || 0);
-
-      if (vehicleSpec && effectiveWeight > vehicleSpec.maxPayloadKg) {
-        const recommendedName = vehicleRecommendation?.recommendedSpec?.label || 'loại xe có tải trọng lớn hơn';
-        message.error(
-          `Lô hàng (${effectiveWeight.toLocaleString('vi-VN')} kg) vượt quá tải trọng tối đa của ${vehicleSpec.label} (${vehicleSpec.maxPayloadKg.toLocaleString('vi-VN')} kg). Vui lòng chọn ${recommendedName} phù hợp hơn!`
-        );
-        return;
-      }
-
-      // Validate kích thước lòng thùng & thể tích: Không cho phép chọn loại xe quá nhỏ không thể xếp vừa toàn bộ kiện hàng
-      if (vehicleRecommendation && vehicleRecommendation.status === 'UNDER_CAPACITY') {
-        message.error(
-          `Loại xe đã chọn (${vehicleRecommendation.customerSpec.label}) không đủ không gian chứa toàn bộ các kiện hàng. Vui lòng chọn ${vehicleRecommendation.recommendedSpec.label} để đảm bảo xếp đủ hàng!`
-        );
+      if (effectiveWeight <= 0) {
+        message.error('Tổng khối lượng đơn hàng phải lớn hơn 0 kg.');
         return;
       }
 
@@ -349,16 +370,24 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
         customs_service_required: customsServiceRequired,
         customs_fee: customsServiceRequired ? CUSTOMS_SERVICE_FEE : 0,
         estimated_price: estimatedPricing.totalRate,
-        items: cargoItems,
-        cargo_name: cargoItems.map(it => `${it.cargo_name} (${it.package_count} ${it.package_unit})`).join(', '),
+        items: cargoItems.map((it) => ({
+          ...it,
+          package_count: it.package_count ?? 1,
+          package_unit: it.package_unit || (it.cargo_type === 'BULK' ? 'Chuyến' : 'Kiện'),
+          length_cm: it.length_cm || null,
+          width_cm: it.width_cm || null,
+          height_cm: it.height_cm || null,
+          declared_value: it.declared_value ?? null,
+        })),
+        cargo_name: cargoItems.map(it => `${it.cargo_name} (${it.package_count || 1} ${it.package_unit || 'Kiện'})`).join(', '),
         cargo_type: cargoItems[0]?.cargo_type || 'GENERAL',
         package_count: totals.totalCount,
         package_unit: cargoItems.length > 1 ? 'Loại hàng kết hợp' : (cargoItems[0]?.package_unit || 'Kiện'),
         weight: parseFloat(totals.actualWeight),
         chargeable_weight: parseFloat(totals.chargeableWeight),
-        length_cm: cargoItems[0]?.length_cm || 0,
-        width_cm: cargoItems[0]?.width_cm || 0,
-        height_cm: cargoItems[0]?.height_cm || 0,
+        length_cm: cargoItems[0]?.length_cm || null,
+        width_cm: cargoItems[0]?.width_cm || null,
+        height_cm: cargoItems[0]?.height_cm || null,
         pickup_location_id: shippingDirection === 'IMPORT' && typeof selectedPickupPreset === 'number' ? selectedPickupPreset : null,
         delivery_location_id: shippingDirection === 'EXPORT' && typeof selectedDeliveryPreset === 'number' ? selectedDeliveryPreset : null,
         pickup_coords: pickupCoords,
@@ -437,25 +466,22 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
                 <p className="bg-indigo-50 p-3 rounded-lg text-indigo-900 text-xs">
                   Yêu cầu của bạn đã được chuyển tới Điều phối viên NEXLOG. Chúng tôi sẽ liên hệ lại qua SĐT <b>{submittedOrder.customer_phone}</b> để tư vấn lộ trình và chốt giá cước trong ít phút!
                 </p>
+                {submittedOrder.confirmation_email_sent ? (
+                  <p className="text-xs text-emerald-700">
+                    Đã gửi email xác nhận tới <b>{submittedOrder.customer_email}</b>. Vui lòng kiểm tra cả hộp thư Spam/Quảng cáo.
+                  </p>
+                ) : (
+                  <p className="text-xs text-amber-700">
+                    Chưa gửi được email xác nhận. Yêu cầu của bạn vẫn đã được ghi nhận, vui lòng lưu lại mã đơn hàng bên dưới.
+                  </p>
+                )}
                 <p className="text-xs text-gray-400">
                   Mã đơn hàng: <b className="font-mono text-indigo-600">{submittedOrder.order_id}</b>
                 </p>
               </div>
             }
             extra={[
-              <Button
-                type="primary"
-                key="track-order"
-                className="bg-emerald-600 hover:bg-emerald-700 border-0 px-5 h-10 font-bold"
-                onClick={() => {
-                  const trackKey = submittedOrder.tracking_token || submittedOrder.order_id;
-                  handleReset();
-                  router.push(`/t/${encodeURIComponent(trackKey)}`);
-                }}
-              >
-                Theo dõi đơn của bạn ↗
-              </Button>,
-              <Button key="close" className="px-5 h-10" onClick={handleReset}>
+              <Button type="primary" key="close" className="bg-[#7367f0] px-6 h-9" onClick={handleReset}>
                 Hoàn tất
               </Button>
             ]}
