@@ -1,6 +1,7 @@
 const {
   parsePeriodRange,
   getCurrentPeriodGMT7,
+  getPreviousMonthPeriod,
   getPerformanceOverview
 } = require('./oversight/managerKpiService');
 const { getDriverPerformance } = require('./oversight/dispatcherStatsService');
@@ -10,7 +11,7 @@ const { getDriverPerformance } = require('./oversight/dispatcherStatsService');
  * Bám sát tiêu chuẩn SRS v2 (Mục 7.1 - Screen 16 & 7.2 - Screen 41) và SDS v2 (Mục A18 & Module Dashboard)
  */
 
-const OVERSIGHT_CACHE_TTL_MS = 10000;
+const OVERSIGHT_CACHE_TTL_MS = 60000;
 const overviewCache = new Map();
 const overviewInflight = new Map();
 const driverPerfCache = new Map();
@@ -49,16 +50,32 @@ const runWithShortTtlCache = async (cacheMap, inflightMap, key, fetcher, forceRe
   return promise;
 };
 
-const getPerformanceOverviewCached = (periodStr = getCurrentPeriodGMT7(), options = {}) => {
+const getOverviewForPeriod = (period, refresh) => runWithShortTtlCache(
+  overviewCache,
+  overviewInflight,
+  String(period),
+  () => getPerformanceOverview(period),
+  refresh
+);
+
+const getPerformanceOverviewCached = async (periodStr = getCurrentPeriodGMT7(), options = {}) => {
   const effectivePeriod = periodStr || getCurrentPeriodGMT7();
-  const cacheKey = String(effectivePeriod);
-  return runWithShortTtlCache(
-    overviewCache,
-    overviewInflight,
-    cacheKey,
-    () => getPerformanceOverview(effectivePeriod),
-    Boolean(options?.refresh)
-  );
+  const refresh = Boolean(options?.refresh);
+  const previousPeriod = getPreviousMonthPeriod(effectivePeriod);
+
+  const [current, previous] = await Promise.all([
+    getOverviewForPeriod(effectivePeriod, refresh),
+    // Kỳ trước chỉ dùng để so sánh: lỗi ở đây không được làm hỏng dashboard kỳ hiện tại
+    previousPeriod
+      ? getOverviewForPeriod(previousPeriod, false).catch(() => null)
+      : Promise.resolve(null)
+  ]);
+
+  return {
+    ...current,
+    previousPeriod: previous ? previousPeriod : null,
+    previousKpiCards: previous ? previous.kpiCards : null
+  };
 };
 
 const getDriverPerformanceCached = (periodStr = 'ALL', options = {}) => {

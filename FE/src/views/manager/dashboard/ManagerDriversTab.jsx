@@ -86,6 +86,7 @@ export default function ManagerDriversTab({
   loading,
   loadError,
   onRetry,
+  totalDrivers = 0,
   driverSummary,
   driverSearch,
   setDriverSearch,
@@ -108,14 +109,14 @@ export default function ManagerDriversTab({
               Tổng chuyến: {driverSummary.total_completed_trips}
             </Tag>
             <Tag color="green" className="font-bold">
-              Tổng km: {(driverSummary.total_distance_km || 0).toLocaleString('vi-VN')} km
+              Km kế hoạch: {(driverSummary.total_distance_km || 0).toLocaleString('vi-VN')} km
             </Tag>
             <Tag color="gold" className="font-bold">
               Quỹ công chuyến: {(driverSummary.total_estimated_pay || 0).toLocaleString('vi-VN')} đ
             </Tag>
           </div>
           <p className="text-xs text-on-surface-variant mt-1">
-            Tổng hợp số chuyến, tổng quãng đường (km) và ước tính tiền công theo chuyến/km. Bấm tên tài xế để xem chi tiết.
+            Tổng hợp số chuyến, km theo kế hoạch tuyến và ước tính tiền công theo chuyến/km. Bấm tên tài xế để xem chi tiết.
           </p>
         </div>
 
@@ -148,7 +149,9 @@ export default function ManagerDriversTab({
         </div>
       ) : filteredDrivers.length === 0 ? (
         <div className="py-12 text-center text-on-surface-variant text-sm">
-          Không tìm thấy hồ sơ tài xế nào trong cơ sở dữ liệu.
+          {totalDrivers > 0 && driverSearch
+            ? `Không có tài xế nào khớp với "${driverSearch}".`
+            : 'Chưa có dữ liệu tài xế trong kỳ này.'}
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -157,13 +160,11 @@ export default function ManagerDriversTab({
               <tr className="bg-surface-container-low text-on-surface-variant uppercase text-[11px] font-extrabold tracking-wider border-b border-surface-container">
                 <th className="py-3 px-4">Tài xế</th>
                 <th className="py-3 px-4 text-center">Số chuyến</th>
-                <th className="py-3 px-4 text-center">Tổng km</th>
+                <th className="py-3 px-4 text-center">Km kế hoạch</th>
                 <th className="py-3 px-4 text-right">Ước tính công</th>
                 <th className="py-3 px-4 text-center">Đúng giờ</th>
-                <th className="py-3 px-4 text-center">Giờ lái (GPS)</th>
-                <th className="py-3 px-4 text-center">Chạm giới hạn lái</th>
+                <th className="py-3 px-4 text-center">Giờ chạy chuyến</th>
                 <th className="py-3 px-4 text-center">Ngoài bán kính</th>
-                <th className="py-3 px-4 text-center">Ở điểm (TB)</th>
                 <th className="py-3 px-4 text-center">Sự cố · khiếu nại</th>
               </tr>
             </thead>
@@ -211,33 +212,28 @@ export default function ManagerDriversTab({
                   </td>
 
                   <td className="py-3.5 px-4 text-center font-mono font-semibold text-primary">
-                    {d.gps_driving_hours}
+                    <Tooltip title={`Đo được trên ${d.trip_run_measured ?? 0}/${d.completed_trips ?? 0} chuyến hoàn thành (từ lúc rời điểm lấy hàng đến lúc đến điểm giao cuối)`}>
+                      <span className="cursor-help">
+                        {(d.trip_run_hours ?? 0).toLocaleString('vi-VN')}h
+                        {(d.completed_trips ?? 0) > 0 && (d.trip_run_measured ?? 0) < d.completed_trips && (
+                          <span className="text-[10px] text-on-surface-variant font-normal ml-1">
+                            ({d.trip_run_measured ?? 0}/{d.completed_trips})
+                          </span>
+                        )}
+                      </span>
+                    </Tooltip>
                   </td>
 
                   <td className="py-3.5 px-4 text-center">
-                    {d.limit_driving_count > 0 ? (
-                      <Tooltip title="Tài xế lái quá 4h liên tục không nghỉ ngơi">
-                        <span className="inline-block px-2 py-0.5 rounded-full bg-error/10 text-error font-extrabold">
-                          {d.limit_driving_count}
+                    {(d.outside_radius_count || 0) > 0 ? (
+                      <Tooltip title="Số lần bấm Đến/Rời/Giao khi điện thoại ở ngoài bán kính điểm dừng">
+                        <span className="inline-block px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 font-extrabold cursor-help">
+                          {d.outside_radius_count}
                         </span>
                       </Tooltip>
                     ) : (
                       <span className="text-on-surface-variant">0</span>
                     )}
-                  </td>
-
-                  <td className="py-3.5 px-4 text-center">
-                    {(d.outside_radius_count || 0) > 0 ? (
-                      <span className="inline-block px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 font-extrabold">
-                        {d.outside_radius_count}
-                      </span>
-                    ) : (
-                      <span className="text-on-surface-variant">0</span>
-                    )}
-                  </td>
-
-                  <td className="py-3.5 px-4 text-center font-medium text-primary">
-                    {d.avg_dwell_time}
                   </td>
 
                   <td className="py-3.5 px-4 text-center font-bold">
@@ -251,7 +247,7 @@ export default function ManagerDriversTab({
           </table>
 
           <div className="pt-4 text-xs italic text-on-surface-variant">
-            Giờ lái tính từ GPS xe. Bấm tên tài xế để xem danh sách chuyến của tài xế đó.
+            Km theo kế hoạch tuyến (VietMap). Giờ chạy chuyến tính từ thao tác của tài xế (Rời điểm lấy hàng → Đến điểm giao cuối), không dùng GPS liên tục. Bấm tên tài xế để xem danh sách chuyến.
           </div>
         </div>
       )}
