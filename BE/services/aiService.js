@@ -7,10 +7,9 @@ const MUSE_DEFAULT_MODEL = process.env.MUSE_MODEL || "muse-ember-1.0";
 const MUSE_REASONING_EFFORT = process.env.MUSE_REASONING_EFFORT || "minimal";
 
 const CANDIDATE_GEMINI_MODELS = [
-  { name: "gemini-flash-lite-latest", thinkingLevel: "MINIMAL" },
   { name: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
+  { name: "gemini-flash-lite-latest", thinkingLevel: "MINIMAL" },
   { name: "gemini-3.6-flash", thinkingLevel: "LOW" },
-  { name: "gemini-3.8-flash", thinkingLevel: "LOW" },
 ];
 
 // Cache ngắn hạn trạng thái cấu hình DB (tránh tốn ~350ms round-trip Supabase mỗi lần gọi AI)
@@ -235,70 +234,83 @@ const callGeminiGenerateContent = async (promptText, responseJson = true) => {
   const apiKey = process.env.GEMINI_API_KEY;
   const parts = [{ text: String(promptText || "") }];
 
-  for (const candidate of CANDIDATE_GEMINI_MODELS) {
+  const invokeSingleGeminiModel = async (candidate, timeoutMs = 4500) => {
     const modelName = candidate.name;
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
-      const bodyPayload = {
-        contents: [
-          {
-            role: "user",
-            parts,
-          },
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 900,
-          thinkingConfig: {
-            thinkingLevel: candidate.thinkingLevel,
-          },
-          ...(responseJson ? { responseMimeType: "application/json" } : {}),
-        },
-      };
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+    const bodyPayload = {
+      contents: [{ role: "user", parts }],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: 900,
+        thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+        ...(responseJson ? { responseMimeType: "application/json" } : {}),
+      },
+    };
 
-      const res = await fetchWithTimeout(
-        url,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(bodyPayload),
-        },
-        7000,
-      );
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      },
+      timeoutMs,
+    );
 
-      if (!res.ok) {
-        const errBody = await res.text();
-        lastError = new Error(
-          `Gemini API (${modelName}) HTTP ${res.status}: ${errBody}`,
-        );
-        continue;
-      }
+    if (!res.ok) {
+      const errBody = await res.text();
+      throw new Error(`Gemini API (${modelName}) HTTP ${res.status}: ${errBody}`);
+    }
 
-      const data = await res.json();
-      const rawText =
-        data?.candidates?.[0]?.content?.parts
-          ?.map((p) => p.text || "")
-          .join("")
-          .trim() || "";
+    const data = await res.json();
+    const rawText =
+      data?.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || "")
+        .join("")
+        .trim() || "";
 
-      if (!rawText) {
-        lastError = new Error(
-          `Gemini API (${modelName}) returned empty content`,
-        );
-        continue;
-      }
+    if (!rawText) {
+      throw new Error(`Gemini API (${modelName}) returned empty content`);
+    }
 
-      if (responseJson) {
-        return {
-          model: data.modelVersion || modelName,
-          data: parseJsonFromAiText(rawText),
-        };
-      }
-
+    if (responseJson) {
       return {
         model: data.modelVersion || modelName,
-        text: rawText,
+        data: parseJsonFromAiText(rawText),
       };
+    }
+
+    return {
+      model: data.modelVersion || modelName,
+      text: rawText,
+    };
+  };
+
+  // Hedged request: gọi ngay model nhanh nhất (gemini-3.5-flash-lite), sau 1.6s nếu chưa về thì đua song song model dự phòng
+  try {
+    const [primary, backup] = CANDIDATE_GEMINI_MODELS;
+    let hedgeTimer = null;
+    const hedgedBackup = new Promise((resolve, reject) => {
+      hedgeTimer = setTimeout(() => {
+        invokeSingleGeminiModel(backup, 4500).then(resolve, reject);
+      }, 1600);
+    });
+    try {
+      return await Promise.any([
+        invokeSingleGeminiModel(primary, 4500),
+        hedgedBackup,
+      ]);
+    } finally {
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+    }
+  } catch (raceErr) {
+    lastError = raceErr;
+  }
+
+  // Fallback cuối sang model thứ 3 nếu cả 2 model lite đều bận
+  if (CANDIDATE_GEMINI_MODELS[2]) {
+    try {
+      return await invokeSingleGeminiModel(CANDIDATE_GEMINI_MODELS[2], 5000);
     } catch (err) {
       lastError = err;
     }
