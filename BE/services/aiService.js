@@ -9,7 +9,6 @@ const MUSE_REASONING_EFFORT = process.env.MUSE_REASONING_EFFORT || "minimal";
 const CANDIDATE_GEMINI_MODELS = [
   { name: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
   { name: "gemini-flash-lite-latest", thinkingLevel: "MINIMAL" },
-  { name: "gemini-3.6-flash", thinkingLevel: "LOW" },
 ];
 
 // Cache ngắn hạn trạng thái cấu hình DB (tránh tốn ~350ms round-trip Supabase mỗi lần gọi AI)
@@ -286,34 +285,15 @@ const callGeminiGenerateContent = async (promptText, responseJson = true) => {
     };
   };
 
-  // Hedged request: gọi ngay model nhanh nhất (gemini-3.5-flash-lite), sau 1.6s nếu chưa về thì đua song song model dự phòng
+  // Đua song song 2 model Flash-Lite với thinkingLevel MINIMAL — lấy kết quả trả về nhanh nhất (~1.5-2.5s)
   try {
-    const [primary, backup] = CANDIDATE_GEMINI_MODELS;
-    let hedgeTimer = null;
-    const hedgedBackup = new Promise((resolve, reject) => {
-      hedgeTimer = setTimeout(() => {
-        invokeSingleGeminiModel(backup, 4500).then(resolve, reject);
-      }, 1600);
-    });
-    try {
-      return await Promise.any([
-        invokeSingleGeminiModel(primary, 4500),
-        hedgedBackup,
-      ]);
-    } finally {
-      if (hedgeTimer) clearTimeout(hedgeTimer);
-    }
+    return await Promise.any(
+      CANDIDATE_GEMINI_MODELS.map((candidate) =>
+        invokeSingleGeminiModel(candidate, 4500),
+      ),
+    );
   } catch (raceErr) {
     lastError = raceErr;
-  }
-
-  // Fallback cuối sang model thứ 3 nếu cả 2 model lite đều bận
-  if (CANDIDATE_GEMINI_MODELS[2]) {
-    try {
-      return await invokeSingleGeminiModel(CANDIDATE_GEMINI_MODELS[2], 5000);
-    } catch (err) {
-      lastError = err;
-    }
   }
 
   throw lastError || new Error("Không thể kết nối tới dịch vụ AI");
@@ -472,23 +452,11 @@ const analyzeCustomsDocuments = async (payload = {}) => {
     return buildRuleBasedFallback(safeCargoDesc, safeCargoName, order.cargo_type);
   }
 
-  // Prompt súc tích để giảm số token đầu vào & rút ngắn thời gian sinh JSON
-  const prompt = `Chuyên gia Hải quan XNK Việt Nam (NEXLOG). Phân tích lô hàng và trả JSON:
-- Mô tả: "${safeCargoDesc}"
-- Tên/Loại: "${safeCargoName}" (${order.cargo_type || "GENERAL"}), SL: ${order.package_count || ""} ${order.package_unit || ""}, KL: ${order.weight || order.actual_weight_kg || ""} kg
-- Tuyến: ${pickupProvince} -> ${deliveryProvince}
-
-JSON schema:
-{
-  "categoryKey": "GENERAL | FOOD_AGRI | MACHINERY_ELEC | CHEMICAL_COSMETIC | WOOD_TEXTILE",
-  "categoryName": "Tên nhóm hàng tiếng Việt",
-  "hsCodeSuggestion": "Mã HS 4-6 số tham khảo & chính sách ngắn gọn",
-  "aiSummary": "Nhận định ngắn gọn 2 câu về thông quan & kiểm tra chuyên ngành",
-  "riskNotes": ["Rủi ro 1", "Rủi ro 2"],
-  "recommendedSpecializedDocs": [
-    { "name": "Tên chứng từ", "shortCode": "MÃ", "description": "Lý do cần & cơ quan cấp" }
-  ]
-}`;
+  // Prompt súc tích để giảm số token sinh ra & rút ngắn tối đa thời gian phản hồi
+  const prompt = `Chuyên gia Hải quan XNK VN (NEXLOG). Phân tích ngắn gọn lô hàng & trả JSON:
+Hàng: "${safeCargoDesc}" | "${safeCargoName}" (${order.cargo_type || "GENERAL"}), ${order.package_count || ""} ${order.package_unit || ""}, ${order.weight || order.actual_weight_kg || ""}kg, tuyến ${pickupProvince}->${deliveryProvince}.
+JSON (ngắn gọn, tối đa 2 chứng từ & 2 lưu ý):
+{"categoryKey":"GENERAL|FOOD_AGRI|MACHINERY_ELEC|CHEMICAL_COSMETIC|WOOD_TEXTILE","categoryName":"Tên nhóm hàng","hsCodeSuggestion":"Mã HS 4-6 số","aiSummary":"1-2 câu ngắn gọn","riskNotes":["Lưu ý 1","Lưu ý 2"],"recommendedSpecializedDocs":[{"name":"Tên chứng từ","shortCode":"MÃ","description":"1 câu ngắn"}]}`;
 
   try {
     const result = await callGeminiGenerateContent(prompt, true);
