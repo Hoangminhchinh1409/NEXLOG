@@ -1,7 +1,8 @@
 "use client";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { Button, App, Spin } from "antd";
-import { Package } from "lucide-react";
+import { Button, App, Spin, Modal, Input, Upload } from "antd";
+import { Package, Camera } from "lucide-react";
+import { uploadApi } from "../../api/uploadApi";
 import dayjs from "dayjs";
 import { driverApi } from "../../api/driverApi";
 import {
@@ -13,6 +14,7 @@ import DriverUpcomingTripsSection from "./dashboard/DriverUpcomingTripsSection";
 import DriverTripDetailsSection from "./dashboard/DriverTripDetailsSection";
 import DriverActiveStopSection from "./dashboard/DriverActiveStopSection";
 import DriverDashboardModals from "./dashboard/DriverDashboardModals";
+import LoadPlan3DModal from "../../components/dispatcher/loadPlan/LoadPlan3DModal";
 import { getMondayOfWeek } from "./dashboard/driverDashboardHelpers";
 import { useDriverDashboardActions } from "./dashboard/useDriverDashboardActions";
 
@@ -36,8 +38,14 @@ export default function DriverDashboard() {
   const [sealModalOpen, setSealModalOpen] = useState(false);
   const [podModalOpen, setPodModalOpen] = useState(false);
   const [refusalModalOpen, setRefusalModalOpen] = useState(false);
+  const [customsHoldModalOpen, setCustomsHoldModalOpen] = useState(false);
+  const [customsHoldReason, setCustomsHoldReason] = useState(
+    "Hàng chưa hoàn tất thông quan tại điểm lấy hàng, kho chưa cho phép xuất bãi.",
+  );
+  const [customsHoldPhoto, setCustomsHoldPhoto] = useState("");
   const [extraFeeModalOpen, setExtraFeeModalOpen] = useState(false);
   const [docsModalOpen, setDocsModalOpen] = useState(false);
+  const [loadPlanModalOpen, setLoadPlanModalOpen] = useState(false);
   const [activeStopTarget, setActiveStopTarget] = useState(null);
 
   // Form Inputs for Pickup (BR-11, BR-33)
@@ -45,8 +53,8 @@ export default function DriverDashboard() {
   const [loadedCargoPhotoUrl, setLoadedCargoPhotoUrl] = useState("");
   const [sealPhotoUrl, setSealPhotoUrl] = useState("");
   const [sealNumber, setSealNumber] = useState("");
-  const [loadedPackages, setLoadedPackages] = useState(50);
-  const [loadedWeight, setLoadedWeight] = useState(500);
+  const [loadedPackages, setLoadedPackages] = useState(null);
+  const [loadedWeight, setLoadedWeight] = useState(null);
 
   // Form Inputs for POD & Delivery (BR-12)
   const [podPhotoUrl, setPodPhotoUrl] = useState("");
@@ -54,7 +62,7 @@ export default function DriverDashboard() {
   const [unloadedCargoPhotoUrl, setUnloadedCargoPhotoUrl] = useState("");
   const [receiverName, setReceiverName] = useState("");
   const [docsHandedOver, setDocsHandedOver] = useState(true);
-  const [deliveredPackages, setDeliveredPackages] = useState(50);
+  const [deliveredPackages, setDeliveredPackages] = useState(null);
 
   // Form Inputs for Customer Refusal (BR-57)
   const [refusalReason, setRefusalReason] = useState("");
@@ -168,7 +176,7 @@ export default function DriverDashboard() {
     const handleOffline = () => {
       setIsOffline(true);
       message.warning(
-        "Mất kết nối Internet. Chế độ Ngoại tuyến (Offline-First) đã được kích hoạt.",
+        "Mất kết nối Internet. Chế độ ngoại tuyến đã được kích hoạt.",
       );
     };
 
@@ -203,6 +211,76 @@ export default function DriverDashboard() {
     tripData?.currentStop;
   const stops = trip?.stops || [];
   const truck = trip?.truck;
+
+  // Tự động đồng bộ mỗi 6 giây khi tài xế đang chờ Điều phối mở khóa thông quan hoặc chỉ định Kho ALS trả hàng
+  const isWaitingForDispatcherAction =
+    Boolean(trip && trip.status !== "Completed") &&
+    (currentStop?.status === "Done" ||
+      ["CUSTOMS_HOLD", "DELIVERED_EXCEPTION"].includes(
+        String(currentStop?.order?.status || "").trim().toUpperCase(),
+      ));
+
+  useEffect(() => {
+    if (!isWaitingForDispatcherAction || isOffline) return;
+    const pollTimer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchDashboardData();
+    }, 6000);
+    return () => clearInterval(pollTimer);
+  }, [isWaitingForDispatcherAction, isOffline, fetchDashboardData]);
+
+  const loadPlanTripData = useMemo(() => {
+    if (!trip) return null;
+    const orderMap = new Map();
+    stops.forEach((s) => {
+      const ord = s.order;
+      if (!ord) return;
+      const key = ord.order_code || ord.id || s.order_id;
+      if (!orderMap.has(key)) {
+        const cargoList =
+          Array.isArray(ord.order_cargos) && ord.order_cargos.length > 0
+            ? ord.order_cargos
+            : ord.cargos
+              ? [ord.cargos]
+              : [];
+        const weight = cargoList.reduce(
+          (sum, c) => sum + Number(c?.actual_weight_kg ?? c?.chargeable_weight_kg ?? 0),
+          0,
+        );
+        const packageCount = cargoList.reduce(
+          (sum, c) => sum + Number(c?.quantity ?? 0),
+          0,
+        );
+        orderMap.set(key, {
+          order_id: ord.id,
+          order_code: ord.order_code,
+          status: ord.status,
+          customer: ord.receiver_name || "Khách hàng",
+          weight,
+          package_count: packageCount || 1,
+          dropoff: s.location?.name || s.location?.address || "",
+          order_cargos: cargoList,
+          cargos: cargoList[0] || null,
+        });
+      }
+    });
+    const ordersData = Array.from(orderMap.values());
+    const totalWeight = ordersData.reduce((sum, o) => sum + Number(o.weight || 0), 0);
+    return {
+      ...trip,
+      trip_code: trip.trip_code,
+      plate: truck?.plate_number || "",
+      truck_model: truck?.model || "",
+      max_payload: truck?.allowed_payload || 2500,
+      truck_length_cm: truck?.length_cm,
+      truck_width_cm: truck?.width_cm,
+      truck_height_cm: truck?.height_cm,
+      total_weight: totalWeight,
+      orders_count: ordersData.length,
+      orders_data: ordersData,
+      order: ordersData[0] || null,
+    };
+  }, [trip, stops, truck]);
 
   const {
     handleAcceptTrip,
@@ -293,8 +371,34 @@ export default function DriverDashboard() {
     return dStr >= weekStartStr && dStr <= weekEndStr;
   });
 
+  const handleSubmitCustomsHold = async () => {
+    if (!trip?.id || !activeStopTarget?.id) return;
+    if (!customsHoldReason.trim()) {
+      message.error("Vui lòng nhập lý do hàng chưa được thông quan!");
+      return;
+    }
+    try {
+      setActionLoading(true);
+      const res = await driverApi.reportCustomsHold(trip.id, activeStopTarget.id, {
+        reason: customsHoldReason.trim(),
+        photo_url: customsHoldPhoto || null,
+      });
+      message.warning(
+        res?.message ||
+          "Đã tạm giữ đơn hàng do chưa thông quan và thông báo tới Điều phối viên!",
+      );
+      setCustomsHoldModalOpen(false);
+      setCustomsHoldPhoto("");
+      await fetchDashboardData();
+    } catch (err) {
+      message.error(err?.message || "Không thể gửi báo cáo tắc thông quan");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   return (
-    <div className="bg-slate-900 min-h-screen font-sans text-slate-100 relative overflow-x-hidden">
+    <div className="flex-1 font-sans text-slate-100 relative overflow-x-hidden">
       {/* Ambient background glow */}
       <div className="absolute top-0 left-0 right-0 h-96 bg-gradient-to-b from-blue-700/20 via-indigo-900/10 to-transparent pointer-events-none overflow-hidden">
         <div className="absolute -top-20 -right-10 w-72 h-72 bg-blue-500/15 rounded-full blur-3xl"></div>
@@ -347,10 +451,13 @@ export default function DriverDashboard() {
               truck={truck}
               message={message}
               onOpenDocs={() => setDocsModalOpen(true)}
+              onOpenLoadPlan={() => setLoadPlanModalOpen(true)}
             />
 
             <DriverActiveStopSection
               trip={trip}
+              allTrips={upcomingTrips}
+              onSelectTrip={(id) => setSelectedTripId(id)}
               currentStop={currentStop}
               actionLoading={actionLoading}
               onOpenExtraFee={(stop) => {
@@ -368,7 +475,16 @@ export default function DriverDashboard() {
                 setActiveStopTarget(stop);
                 setPodModalOpen(true);
               }}
+              onOpenRefusalModal={(stop) => {
+                setActiveStopTarget(stop);
+                setRefusalModalOpen(true);
+              }}
+              onOpenCustomsHoldModal={(stop) => {
+                setActiveStopTarget(stop);
+                setCustomsHoldModalOpen(true);
+              }}
               onLeftStop={handleLeftStop}
+              onAcceptTrip={() => setAcceptModalOpen(true)}
               onCompleteReset={() => {
                 setSelectedTripId(null);
                 setTripData({ hasActiveTrip: false, trip: null });
@@ -442,6 +558,85 @@ export default function DriverDashboard() {
         docsModalOpen={docsModalOpen}
         setDocsModalOpen={setDocsModalOpen}
       />
+
+      <Modal
+        centered
+        open={customsHoldModalOpen}
+        onCancel={() => setCustomsHoldModalOpen(false)}
+        title={<span className="font-bold text-slate-900">Báo hàng chưa thông quan</span>}
+        styles={{
+          content: { backgroundColor: "#ffffff", color: "#0f172a", borderRadius: 16 },
+          header: { backgroundColor: "#ffffff", borderBottom: "1px solid #e2e8f0" },
+          body: { backgroundColor: "#ffffff", color: "#0f172a" },
+          footer: { backgroundColor: "#ffffff" },
+        }}
+        okText="Gửi báo cáo & Tạm giữ đơn"
+        cancelText="Đóng"
+        confirmLoading={actionLoading}
+        okButtonProps={{ className: "!bg-amber-600 hover:!bg-amber-500 !border-none !rounded-xl !font-bold !text-white" }}
+        cancelButtonProps={{ className: "!rounded-xl !text-slate-700 !border-slate-300" }}
+        onOk={handleSubmitCustomsHold}
+      >
+        <div className="space-y-3 py-2 text-xs text-slate-800">
+          <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-amber-950 font-medium">
+            Hệ thống sẽ tạm giữ đơn hàng ở trạng thái <b>Chờ thông quan</b> và gửi thông báo khẩn cho Điều phối viên để liên hệ khách bổ sung chứng từ.
+          </div>
+          <div>
+            <label className="font-bold text-slate-900 block mb-1">
+              Lý do chưa thông quan (*)
+            </label>
+            <Input.TextArea
+              rows={3}
+              value={customsHoldReason}
+              onChange={(e) => setCustomsHoldReason(e.target.value)}
+              style={{ backgroundColor: "#ffffff", color: "#0f172a", borderColor: "#cbd5e1" }}
+              placeholder="VD: Sai mã HS trên tờ khai, thiếu lệnh giao hàng (D/O), kho chưa cho xuất bãi..."
+            />
+          </div>
+          <div>
+            <label className="font-bold text-slate-900 block mb-1">
+              Ảnh hiện trường / biên bản tại kho (Tùy chọn)
+            </label>
+            <Upload
+              listType="picture-card"
+              maxCount={1}
+              accept="image/*"
+              fileList={
+                customsHoldPhoto
+                  ? [{ uid: "-1", name: "customs_hold.jpg", status: "done", url: customsHoldPhoto }]
+                  : []
+              }
+              onRemove={() => setCustomsHoldPhoto("")}
+              customRequest={async ({ file, onSuccess, onError }) => {
+                try {
+                  const uploaded = await uploadApi.uploadToCloudinary(file, "nexlog/driver/customs_hold");
+                  setCustomsHoldPhoto(uploaded.url);
+                  onSuccess?.({ url: uploaded.url });
+                  message.success("Đã tải ảnh hiện trường lên.");
+                } catch (err) {
+                  message.error(err?.message || "Lỗi tải ảnh");
+                  onError?.(err);
+                }
+              }}
+            >
+              {!customsHoldPhoto && (
+                <div className="flex flex-col items-center text-slate-600">
+                  <Camera size={16} />
+                  <span className="text-[10px] mt-1 font-medium">Chụp ảnh</span>
+                </div>
+              )}
+            </Upload>
+          </div>
+        </div>
+      </Modal>
+
+      {loadPlanModalOpen && loadPlanTripData && (
+        <LoadPlan3DModal
+          open={loadPlanModalOpen}
+          trip={loadPlanTripData}
+          onClose={() => setLoadPlanModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

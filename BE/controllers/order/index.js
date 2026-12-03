@@ -18,8 +18,10 @@ const {
   getAllOrders,
   getOrderByToken,
   publicQuickLookupOrder,
+  sendTrackingLinkFromLookup,
   submitGuestClaimByToken,
   confirmGuestClaimPayment,
+  supplementGuestClaim,
   getPublicCaptcha
 } = require('./orderQueryController');
 
@@ -69,8 +71,10 @@ module.exports = {
   getAllOrders,
   getOrderByToken,
   publicQuickLookupOrder,
+  sendTrackingLinkFromLookup,
   submitGuestClaimByToken,
   confirmGuestClaimPayment,
+  supplementGuestClaim,
   getPublicCaptcha,
 
   // Creation

@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Modal, Form, Input, Checkbox, Button, message, Result } from 'antd';
-import { Send, User, ShieldCheck } from 'lucide-react';
+import { Modal, Form, Input, Button, message, Result } from 'antd';
+import { Send, User } from 'lucide-react';
 import { orderApi } from '../../api/orderApi';
 import { 
   calculateRouteEstimate, 
@@ -28,7 +28,6 @@ import { normalizePhoneInput, normalizeTaxCode } from './consultation/inputNorma
 import { validateVietnamAddressText } from '../common/inputs/LocationSearchInput';
 import { checkAddressLocated } from '../../utils/addressValidation';
 
-const CUSTOMS_SERVICE_FEE = 500000;
 const NOTES_MAX_LENGTH = 1000;
 const EMAIL_MAX_LENGTH = 100;
 
@@ -44,7 +43,6 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
   const [deliveryMode, setDeliveryMode] = useState('CUSTOM');
   const [selectedPickupPreset, setSelectedPickupPreset] = useState(undefined);
   const [selectedDeliveryPreset, setSelectedDeliveryPreset] = useState(undefined);
-  const [customsServiceRequired, setCustomsServiceRequired] = useState(false);
   
   // Khởi tạo tọa độ mặc định ban đầu: Ga ALS Nội Bài
   const [pickupCoords, setPickupCoords] = useState({ lat: 21.2187, lng: 105.8042 });
@@ -197,16 +195,24 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
 
   const watchedValues = Form.useWatch([], form);
 
-  // Phân tích gợi ý loại xe tự động (truyền cờ isCustomerContext: true để câu thông báo xưng hô đúng với khách)
+  // Phân tích gợi ý loại xe tự động (nếu khách chọn tách N xe -> đánh giá theo TỔNG sức chứa N xe)
   const vehicleRecommendation = useMemo(() => {
+    const isSplit = Boolean(watchedValues?.request_split_trucks);
+    const splitCnt = Math.max(2, Math.min(10, Number(watchedValues?.split_truck_count) || 2));
+    const fallbackVeh = watchedValues?.split_target_vehicle || watchedValues?.vehicle_type_required || 'TRUCK_2.5T';
+    const rawSplitList = Array.isArray(watchedValues?.split_vehicles) ? watchedValues.split_vehicles : [];
+    const splitVehicles = isSplit
+      ? Array.from({ length: splitCnt }, (_, idx) => rawSplitList[idx] || fallbackVeh)
+      : [];
     return analyzeVehicleRecommendation({
       actualWeightKg: parseFloat(totals.actualWeight) || 0,
       chargeableWeightKg: parseFloat(totals.chargeableWeight) || 0,
       items: cargoItems.map((it) => ({ ...it, package_count: clampPackageCount(it.package_count) })),
       customerRequestedVehicle: watchedValues?.vehicle_type_required || 'TRUCK_2.5T',
-      isCustomerContext: true
+      isCustomerContext: true,
+      splitVehicles
     });
-  }, [totals.actualWeight, totals.chargeableWeight, cargoItems, watchedValues?.vehicle_type_required]);
+  }, [totals.actualWeight, totals.chargeableWeight, cargoItems, watchedValues]);
 
   // Ước tính giá cước chính xác theo Biểu giá chuẩn ALS
   const hasBothLocations = Boolean(
@@ -226,19 +232,13 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
       timeSlot: watchedValues?.operating_time_slot || 'FULL_DAY',
       pickupAddress: watchedValues?.pickup_address || (form.getFieldValue('pickup_address') || ''),
       deliveryAddress: watchedValues?.delivery_address || (form.getFieldValue('delivery_address') || ''),
-      loadingUnloadingRequired: watchedValues?.loading_unloading_required === true,
-      customsServiceRequired: customsServiceRequired
+      loadingUnloadingRequired: watchedValues?.loading_unloading_required === true
     });
   }, [
     hasBothLocations,
     routeInfo.distanceKm,
     totals.chargeableWeight,
-    watchedValues?.vehicle_type_required,
-    watchedValues?.operating_time_slot,
-    watchedValues?.pickup_address,
-    watchedValues?.delivery_address,
-    watchedValues?.loading_unloading_required,
-    customsServiceRequired,
+    watchedValues,
     form
   ]);
 
@@ -357,7 +357,7 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
         message.error('Tổng khối lượng đơn hàng phải lớn hơn 0 kg.');
         return;
       }
-      // BR-01 / MSG52: form công khai tối đa 4.000 kg khối lượng thực; lô lớn hơn do Điều phối viên tạo trực tiếp
+      // BR-01 / MSG52: form công khai tối đa 30.000 kg (30 tấn) khối lượng thực; lô lớn hơn do Điều phối viên tạo trực tiếp
       if ((parseFloat(totals.actualWeight) || 0) > PUBLIC_FORM_MAX_ACTUAL_WEIGHT_KG) {
         message.error(MSG52_TEXT);
         return;
@@ -419,8 +419,8 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
         flight_datetime: formValues.flight_datetime || null,
         export_pickup_suggestion: exportPickupSuggestion?.latestPickupFormatted || null,
         shipping_direction: shippingDirection,
-        customs_service_required: customsServiceRequired,
-        customs_fee: customsServiceRequired ? CUSTOMS_SERVICE_FEE : 0,
+        customs_service_required: false,
+        customs_fee: 0,
         estimated_price: estimatedPricing.totalRate,
         items: cargoItems.map((it) => ({
           ...it,
@@ -485,7 +485,6 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
     const defaultAlsId = defaultAls ? (defaultAls.raw_id || defaultAls.id) : undefined;
     setSelectedPickupPreset(defaultAlsId);
     setSelectedDeliveryPreset(defaultAlsId);
-    setCustomsServiceRequired(false);
     setPickupCoords({ lat: 21.2187, lng: 105.8042 });
     setDeliveryCoords(null);
     setCargoItems([
@@ -684,22 +683,6 @@ const ConsultationBookingModal = ({ open, onCancel, onSuccess }) => {
               handleUpdateCargoItem={handleUpdateCargoItem}
               cargoErrors={cargoErrors}
             />
-
-            {/* ── PHẦN 5: Dịch vụ Hải quan ── */}
-            <div className="bg-gradient-to-r from-blue-50/70 to-indigo-50/70 p-3 rounded-xl border border-blue-200 mb-4 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="p-1.5 bg-blue-600 text-white rounded-lg">
-                  <ShieldCheck size={16} />
-                </div>
-                <span className="text-xs font-bold text-gray-800">
-                  Dịch vụ làm thủ tục hải quan
-                </span>
-              </div>
-
-              <div>
-                <Checkbox checked={customsServiceRequired} onChange={(e) => setCustomsServiceRequired(e.target.checked)} />
-              </div>
-            </div>
 
             {/* Ghi chú thêm */}
             <Form.Item

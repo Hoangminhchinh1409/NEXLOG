@@ -14,8 +14,7 @@ export default function ManagerLayout({ children }) {
   const allNavItems = [
     { href: '/manager', icon: 'insights', name: 'Tổng quan' },
     { href: '/manager/orders', icon: 'package_2', name: 'Khối lượng đơn' },
-    { href: '/manager/incidents', icon: 'gavel', name: 'Sự cố vận hành', permission: 'INCIDENT_MANAGE' },
-    { href: '/manager/approvals', icon: 'fact_check', name: 'Khiếu nại bồi thường', permission: 'INCIDENT_MANAGE' },
+    { href: '/manager/incidents', icon: 'gavel', name: 'Sự cố & Bồi thường', permission: 'INCIDENT_MANAGE' },
     { href: '/manager/fleet', icon: 'local_shipping', name: 'Đội xe', permission: 'FLEET_MANAGE' },
     { href: '/manager/shifts', icon: 'calendar_month', name: 'Lịch ca trực', permission: 'DRIVER_SHIFT_MANAGE' },
     { href: '/manager/vendors', icon: 'handshake', name: 'Nhà xe & Hợp đồng', permission: 'VENDOR_MANAGE' },
@@ -46,6 +45,9 @@ export default function ManagerLayout({ children }) {
 
   const isActive = (href) => {
     if (href === '/manager') return pathname === '/manager';
+    if (href === '/manager/incidents') {
+      return pathname?.startsWith('/manager/incidents') || pathname?.startsWith('/manager/approvals');
+    }
     return pathname?.startsWith(href);
   };
 
@@ -105,11 +107,11 @@ export default function ManagerLayout({ children }) {
                 href={item.href}
                 className={`flex items-center gap-space-sm px-space-md py-space-sm rounded-xl font-label-lg text-label-lg transition-colors ${
                   active
-                    ? 'bg-secondary text-on-secondary font-semibold shadow-[0_1px_3px_0_rgba(15,43,92,0.04)]'
+                    ? 'bg-primary-container text-on-primary font-semibold shadow-[0_2px_6px_0_rgba(15,43,92,0.22)]'
                     : 'text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
                 }`}
               >
-                <span className={`material-symbols-outlined text-[20px] ${active ? 'text-on-secondary' : ''}`}>
+                <span className={`material-symbols-outlined text-[20px] ${active ? 'text-on-primary' : ''}`}>
                   {item.icon}
                 </span>
                 <span>{item.name}</span>

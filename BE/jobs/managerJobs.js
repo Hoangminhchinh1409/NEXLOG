@@ -4,6 +4,7 @@ const cloudinaryService = require("../services/cloudinaryService");
 const prisma = require('../config/prisma');
 const queueAdapter = require('./queueAdapter');
 const { computeContinuousDrivingA7 } = require('../utils/drivingMetricsHelper');
+const { evaluateOrderFlags, FLAG_TYPES } = require('../services/oversight/orderWorkloadFlags');
 
 const extractCloudinaryPublicId = (fileUrl) => {
   if (!fileUrl || typeof fileUrl !== 'string') return null;
@@ -223,30 +224,27 @@ const runJob03_FlagOverdueOrders = async () => {
         updated_at: true,
         ready_for_planning_at: true,
         waiting_too_long: true,
+        order_status_history: {
+          select: { status: true, changed_at: true },
+          orderBy: { changed_at: 'desc' },
+          take: 10
+        },
         trip_stops: { select: { id: true } }
       }
     });
 
     for (const o of orders || []) {
-      const startTime = new Date(o.created_at);
-      const ageHours = (now - startTime) / (1000 * 60 * 60);
       const hasTrip = Array.isArray(o.trip_stops) && o.trip_stops.length > 0;
+      // Cùng quy tắc với màn hình Order Workload (services/oversight/orderWorkloadFlags.js)
+      const flags = evaluateOrderFlags(o, {
+        now,
+        waitingHours: waitingHoursThreshold,
+        docDeadlineHours,
+        hasTrip
+      });
+      const shouldFlag = flags.shouldSetWaitingFlag;
 
-      let shouldFlag = false;
-      if (o.status === 'DRAFT' && ageHours > waitingHoursThreshold) {
-        shouldFlag = true;
-      } else if (o.status === 'CONFIRMED' && ageHours > waitingHoursThreshold) {
-        shouldFlag = true;
-      } else if (o.status === 'READY_FOR_PLANNING' && !hasTrip) {
-        const readyBase = o.ready_for_planning_at || o.updated_at || o.created_at;
-        const readyAgeHours = (now - new Date(readyBase)) / (1000 * 60 * 60);
-        if (readyAgeHours > waitingHoursThreshold) {
-          shouldFlag = true;
-        }
-      }
-
-      if (o.status === 'CONFIRMED' && ageHours > docDeadlineHours && String(o.document_status || '').toUpperCase() !== 'APPROVED') {
-        shouldFlag = true;
+      if (flags.flagTypes.includes(FLAG_TYPES.OVERDUE_DOCS)) {
         if (o.responsible_dispatcher_id && prisma.notifications?.findFirst) {
           const msgTag = `[MSG32][ORDER:${o.id}]`;
           const already = await prisma.notifications.findFirst({
@@ -311,7 +309,7 @@ const runJob03_FlagOverdueOrders = async () => {
 
       if (stalledStops.length > 0) {
         const dispatchers = await prisma.users.findMany({
-          where: { role_id: 3n, status: { in: ['ACTIVE', 'Active'] }, deleted_at: null },
+          where: { role_id: 3n, status: { in: ['ACTIVE', 'Active'] } },
           select: { id: true }
         }).catch(() => []);
         for (const st of stalledStops) {
@@ -399,37 +397,7 @@ const runJob02_CheckDriverShiftOvertime = async () => {
         }
       }
 
-      // 2. Cảnh báo hết ca / sắp hết ca <= 30p (MSG53)
-      const shiftsNearOrOver = await prisma.driver_shifts.findMany({
-        where: {
-          date: todayDate,
-          status: 'Approved',
-          end_time: { lte: soonThreshold }
-        },
-        include: { driver_profiles: { select: { user_account_id: true } } }
-      }).catch(() => []);
-
-      for (const sh of shiftsNearOrOver || []) {
-        const uid = sh.driver_profiles?.user_account_id;
-        if (!uid) continue;
-        const msgTag = `[MSG53][SHIFT:${sh.id}]`;
-        const exists = prisma.notifications?.findFirst
-          ? await prisma.notifications.findFirst({
-              where: { user_account_id: uid, message: { contains: msgTag } },
-              select: { id: true }
-            }).catch(() => null)
-          : null;
-        if (!exists && prisma.notifications?.create) {
-          await prisma.notifications.create({
-            data: {
-              user_account_id: uid,
-              target_type: 'SHIFT',
-              target_id: sh.id,
-              message: `${msgTag} Ca làm việc sắp kết thúc hoặc đã quá giờ quy định trong khi có chuyến đang chạy.`
-            }
-          }).catch(() => {});
-        }
-      }
+      // Đã bỏ cơ chế tài xế đăng ký ca Sáng/Đêm (MSG53) — không còn quét driver_shifts để bắn thông báo hết ca.
     }
 
     // 3. Bổ sung quãng đường cho chuyến Completed chưa có actual_distance.

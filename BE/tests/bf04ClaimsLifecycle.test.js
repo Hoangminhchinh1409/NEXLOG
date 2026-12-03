@@ -129,7 +129,10 @@ describe('BF-04 Incident & Compensation Claims Lifecycle', () => {
       approved_amount: 2000000,
       outcome: 'CUSTOMER_RETAIN',
       damage_percentage: 20,
-      assessment_result: 'Thiếu 2 kiện hàng'
+      comment: '[UNIT_TEST] Điều chỉnh theo biên bản giám định (có thể lệch mức gợi ý)',
+      survey_org_name: 'Vinacontrol',
+      survey_report_number: 'BB-TEST-001',
+      survey_report_file_url: 'https://res.cloudinary.com/demo/raw/upload/bb-test-001.pdf'
     }, managerId);
     assert.equal(decided.claim.status, 'APPROVED');
     assert.equal(decided.claim.approved_amount, 2000000);
@@ -192,7 +195,10 @@ describe('BF-04 Incident & Compensation Claims Lifecycle', () => {
     await claimService.decideClaim(created.id, {
       action: 'APPROVE',
       approved_amount: 1500000,
-      outcome: 'CUSTOMER_RETAIN'
+      outcome: 'CUSTOMER_RETAIN',
+      survey_org_name: 'Nội bộ ALS',
+      survey_report_number: 'BB-TEST-002',
+      survey_report_file_url: 'https://res.cloudinary.com/demo/raw/upload/bb-test-002.pdf'
     }, managerId);
     await claimService.recordDispatcherCall(created.id, {
       call_note: 'Đã gọi thông báo chuyển khoản'
@@ -255,7 +261,8 @@ describe('BF-04 Incident & Compensation Claims Lifecycle', () => {
           amount: 800000,
           reason: '[UNIT_TEST] Valid guest claim within 14 days',
           submitted_by_name: 'Unit Test Guest',
-          submitted_by_phone: '0909998888'
+          submitted_by_phone: '0909998888',
+          evidence_photos: ['https://res.cloudinary.com/demo/image/upload/sample.jpg']
         });
         createdClaimIds.push(guestClaim.id);
         assert.equal(guestClaim.status, 'PENDING');
@@ -287,7 +294,10 @@ describe('BF-04 Incident & Compensation Claims Lifecycle', () => {
     await assert.rejects(
       () => claimService.decideClaim(claimZero.id, {
         action: 'APPROVE',
-        approved_amount: 900000000
+        approved_amount: 900000000,
+        survey_org_name: 'Vinacontrol',
+        survey_report_number: 'BB-CAP-001',
+        survey_report_file_url: 'https://res.cloudinary.com/demo/raw/upload/bb-cap-001.pdf'
       }, managerId),
       (err) => err.statusCode === 400
     );
@@ -295,6 +305,9 @@ describe('BF-04 Incident & Compensation Claims Lifecycle', () => {
     const overrideRes = await claimService.decideClaim(claimZero.id, {
       action: 'APPROVE',
       approved_amount: 900000000,
+      survey_org_name: 'Vinacontrol',
+      survey_report_number: 'BB-CAP-001',
+      survey_report_file_url: 'https://res.cloudinary.com/demo/raw/upload/bb-cap-001.pdf',
       comment: 'Phê duyệt ngoại lệ theo chỉ đạo BGĐ'
     }, managerId);
     assert.equal(overrideRes.claim.status, 'APPROVED');

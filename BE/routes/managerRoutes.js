@@ -3,6 +3,8 @@ const { requireAuth, requireRole } = require('../middlewares/authMiddleware');
 
 const fleetController = require('../controllers/fleet');
 const oversightController = require('../controllers/oversight/oversightController');
+const payrollController = require('../controllers/oversight/payrollController');
+const accountingConfirmationController = require('../controllers/oversight/accountingConfirmationController');
 const incidentController = require('../controllers/incident');
 const tripController = require('../controllers/trip/tripController');
 const contractController = require('../controllers/contract/contractController');
@@ -33,9 +35,12 @@ const newsRead = allowCrossRoleRead('NEWS_MANAGE');
 // NHÓM 1: FLEET, DRIVERS, SHIFTS & STAFF ACCOUNTS
 router.get('/accounts', requireManagerOrAdmin, fleetController.getStaffAccounts);
 router.get('/accounts/:id', requireManagerOrAdmin, fleetController.getStaffAccountDetail);
+router.get('/accounts/:id/lock-check', requireManagerOrAdmin, fleetController.getStaffAccountLockCheck);
 router.post('/accounts', requireManagerOrAdmin, fleetController.createStaffAccount);
 router.put('/accounts/:id', requireManagerOrAdmin, fleetController.updateStaffAccount);
 router.patch('/accounts/:id/status', requireManagerOrAdmin, fleetController.updateAccountStatus);
+router.post('/accounts/:id/reassign-orders', requireManagerOrAdmin, fleetController.reassignDispatcherOrders);
+router.post('/accounts/:id/reassign-trip-driver', requireManagerOrAdmin, fleetController.reassignDriverTrip);
 
 router.get('/vehicles', fleetRead, fleetController.getVehicles);
 router.get('/trucks', truckRead, fleetController.getVehicles);
@@ -43,6 +48,8 @@ router.post('/trucks', requireManagerOrAdmin, fleetController.createTruck);
 router.put('/trucks/:id', requireManagerOrAdmin, fleetController.updateTruck);
 router.patch('/trucks/:id/status', requireManagerOrAdmin, fleetController.updateTruckStatus);
 router.delete('/trucks/:id', requireManagerOrAdmin, fleetController.deleteTruck);
+router.patch('/trucks/:id/odometer', requireManagerOrAdmin, fleetController.updateTruckOdometer);
+router.post('/trucks/:id/maintenance', requireManagerOrAdmin, fleetController.recordTruckMaintenance);
 
 router.post('/drivers', requireManagerOrAdmin, fleetController.createDriver);
 router.put('/drivers/:id', requireManagerOrAdmin, fleetController.updateDriverProfile);
@@ -63,12 +70,21 @@ router.patch('/leave-requests/:id/decide', requireManagerOrAdmin, fleetControlle
 // NHÓM 2: MANAGER OVERSIGHT — WORKLOAD, REASSIGN, DASHBOARD & DRIVER PERFORMANCE
 router.get('/orders', requireManagerOrAdmin, oversightController.getOrderWorkload);
 router.get('/orders/workload', requireManagerOrAdmin, oversightController.getOrderWorkload);
+// Báo cáo đơn đã giao (Excel cho kế toán) — phải đứng trước /orders/:id
+router.get('/orders/delivered-report', requireManagerOrAdmin, oversightController.getDeliveredOrdersReport);
+// File kế toán gửi lại: quét → xem trước → ghi nhận nghiệm thu / thu tiền vào từng đơn
+router.post('/orders/accounting-file/preview', requireManagerOrAdmin, accountingConfirmationController.previewAccountingFile);
+router.post('/orders/accounting-file/apply', requireManagerOrAdmin, accountingConfirmationController.applyAccountingFile);
 router.get('/orders/:id', requireManagerOrAdmin, oversightController.getOrderDetailReadOnly);
 router.patch('/orders/:id/reassign', requireManagerOrAdmin, oversightController.reassignOrder);
 
 router.get('/dashboard/stats', requireManagerOrAdmin, oversightController.getDashboardStats);
 router.get('/dashboard/overview', requireManagerOrAdmin, oversightController.getDashboardStats);
 router.get('/drivers/performance', requireManagerOrAdmin, oversightController.getDriverPerformance);
+// Bảng lương tài xế (nháp, thử nghiệm — SRS_PLAN G49)
+router.get('/payroll', requireManagerOrAdmin, payrollController.getDriverPayroll);
+router.get('/payroll/policy', requireManagerOrAdmin, payrollController.getPayrollPolicy);
+router.put('/payroll/policy', requireManagerOrAdmin, payrollController.updatePayrollPolicy);
 
 // NHÓM 3: MAJOR INCIDENTS & COMPENSATION CLAIMS
 router.get('/incidents', incidentRead, incidentController.getIncidents);
@@ -78,13 +94,6 @@ router.post('/incidents/:id/decide', requireManagerOrAdmin, incidentController.d
 router.post('/incidents/:id/send-email', requireManagerOrAdmin, incidentController.sendIncidentDecisionEmail);
 router.post('/incidents/:id/close', requireManagerOrAdmin, incidentController.closeIncidentCase);
 router.patch('/incidents/:id/close', requireManagerOrAdmin, incidentController.closeIncidentCase);
-
-router.get('/claims', incidentRead, incidentController.getClaims);
-router.get('/claims/:id', incidentRead, incidentController.getClaimById);
-router.post('/claims/:id/decide', requireManagerOrAdmin, incidentController.decideClaim);
-router.post('/claims/:id/record-payment', requireManagerOrAdmin, incidentController.recordManagerClaimPayment);
-router.get('/approvals', incidentRead, incidentController.getApprovals);
-router.post('/approvals/:id/decide', requireManagerOrAdmin, incidentController.decideApproval);
 
 // NHÓM 4: TRIP REPLAY
 router.get('/trips/:id/replay', tripReplayRead, tripController.getTripReplay);

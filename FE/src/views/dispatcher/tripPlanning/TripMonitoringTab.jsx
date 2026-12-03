@@ -88,13 +88,37 @@ export default function TripMonitoringTab({
                 <Ban size={10} /> Khách từ chối nhận
               </Tag>
             )}
+            {(Array.isArray(r.orders_data) && r.orders_data.some((o) => String(o?.status || '').toUpperCase() === 'CUSTOMS_HOLD')) && (
+              <Tag color="gold" className="text-[10px] m-0 px-1.5 py-0 flex items-center gap-1 font-bold animate-pulse">
+                <Clock size={10} /> Tắc thông quan
+              </Tag>
+            )}
             {r.is_late_risk && !r.has_incident && (
               <Tag color="warning" className="text-[10px] m-0 px-1.5 py-0 flex items-center gap-1">
                 <AlertTriangle size={10} /> Trễ hẹn
               </Tag>
             )}
-            <Tag color={r.status === 'COMPLETED' ? 'green' : r.status === 'CANCELLED' ? 'red' : 'blue'} className="text-[10px] m-0 px-1.5 py-0">
-              {r.status === 'COMPLETED' ? 'Hoàn thành' : r.status === 'CANCELLED' ? 'Đã hủy chuyến' : 'Đang chạy'}
+            <Tag
+              color={
+                r.status === 'COMPLETED'
+                  ? 'green'
+                  : r.status === 'CANCELLED'
+                    ? 'red'
+                    : r.driver_status_code === 'WAITING_ACCEPT' ||
+                        String(r.raw_status || r.status || '').toUpperCase() === 'ASSIGNED'
+                      ? 'gold'
+                      : 'blue'
+              }
+              className="text-[10px] m-0 px-1.5 py-0"
+            >
+              {r.status === 'COMPLETED'
+                ? 'Hoàn thành'
+                : r.status === 'CANCELLED'
+                  ? 'Đã hủy chuyến'
+                  : r.driver_status_code === 'WAITING_ACCEPT' ||
+                      String(r.raw_status || r.status || '').toUpperCase() === 'ASSIGNED'
+                    ? 'Đợi tài xế xác nhận'
+                    : 'Đang vận chuyển'}
             </Tag>
             {r.waybill_version > 1 && (
               <Tag color="purple" className="text-[10px] m-0 px-1 py-0 font-mono">
@@ -272,19 +296,6 @@ export default function TripMonitoringTab({
                 onClick={() => setSelectedTripReplay(record)}
               />
             </Tooltip>
-            {!isReadOnly && record.status === 'IN_TRANSIT' && (
-              <Tooltip title="Xác nhận hoàn tất giao hàng & trả xe">
-                <Button
-                  size="small"
-                  type="primary"
-                  className="bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold"
-                  icon={<CheckCircle2 size={13} />}
-                  onClick={() => handleCompleteTrip(record)}
-                >
-                  Hoàn thành
-                </Button>
-              </Tooltip>
-            )}
             {!isReadOnly && record.status === 'IN_TRANSIT' && record.progress <= 50 && (
               <Tooltip title="Hủy chuyến">
                 <Button
@@ -303,6 +314,74 @@ export default function TripMonitoringTab({
 
   const [redirectingOrderId, setRedirectingOrderId] = useState(null);
   const [selectedWarehouseByOrder, setSelectedWarehouseByOrder] = useState({});
+  const [processingHoldOrderId, setProcessingHoldOrderId] = useState(null);
+
+  const customsHoldOrdersOnTrips = [];
+  const seenHoldOrderCodes = new Set();
+  trips.forEach((t) => {
+    const candidateOrders = [
+      ...(Array.isArray(t.orders_data) ? t.orders_data : []),
+      ...(Array.isArray(t.stops) ? t.stops.map((s) => s?.order).filter(Boolean) : [])
+    ];
+    candidateOrders.forEach((ord) => {
+      const code = ord?.order_code || ord?.order_id || ord?.id;
+      if (
+        String(ord?.status || '').trim().toUpperCase() === 'CUSTOMS_HOLD' &&
+        code &&
+        !seenHoldOrderCodes.has(String(code))
+      ) {
+        seenHoldOrderCodes.add(String(code));
+        customsHoldOrdersOnTrips.push({
+          id: ord.order_id || ord.id || code,
+          order_code: ord.order_code || code,
+          customer: ord.customer || t.customer || 'Khách hàng',
+          trip_id: t.id,
+          plate: t.plate,
+          driver_name: t.driver_name
+        });
+      }
+    });
+  });
+
+  const handleQuickCustomsCleared = async (co) => {
+    const targetOrderId = co.id || co.order_code;
+    try {
+      setProcessingHoldOrderId(targetOrderId);
+      const res = await orderApi.resumeOrderFromHold(targetOrderId, {
+        mode: 'CUSTOMS_CLEARED',
+        note: 'Điều phối viên xác nhận hàng đã hoàn tất thông quan — mở khóa cho tài xế bốc hàng.'
+      });
+      message.success(res?.message || `Đã xác nhận thông quan hoàn tất cho đơn ${co.order_code} và mở khóa tài xế!`);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nexlog_orders_updated'));
+      }
+    } catch (err) {
+      message.error(err.message || 'Không thể mở lại đơn từ trạng thái Tắc thông quan');
+    } finally {
+      setProcessingHoldOrderId(null);
+    }
+  };
+
+  const handleQuickReleaseDriverFromHold = async (co) => {
+    const targetOrderId = co.id || co.order_code;
+    try {
+      setProcessingHoldOrderId(targetOrderId);
+      const res = await orderApi.putOrderOnCustomsHold(targetOrderId, {
+        reason: 'Hàng chưa thông quan kịp — lưu kho tạm và rút xe/tài xế về bãi giải phóng phương tiện.',
+        stored_in_warehouse: true,
+        return_driver: true,
+        warehouse_name: 'Nhà Ga Hàng Hóa ALS Nội Bài (ALSC)'
+      });
+      message.success(res?.message || `Đã chuyển đơn ${co.order_code} sang Lưu kho tạm và rút xe về bãi!`);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nexlog_orders_updated'));
+      }
+    } catch (err) {
+      message.error(err.message || 'Không thể rút xe về bãi');
+    } finally {
+      setProcessingHoldOrderId(null);
+    }
+  };
 
   const refusedOrdersOnTrips = [];
   trips.forEach((t) => {
@@ -351,6 +430,79 @@ export default function TripMonitoringTab({
 
   return (
     <div className="space-y-5 pt-2">
+      {/* Banner Cảnh báo Hàng chưa thông quan (BF-03: CUSTOMS_HOLD) */}
+      {customsHoldOrdersOnTrips.length > 0 && (
+        <div className="p-4 bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 border-2 border-amber-300 rounded-xl space-y-3 shadow-xs">
+          <div className="flex items-start gap-3">
+            <div className="p-2 bg-amber-100 text-amber-700 rounded-lg shrink-0 mt-0.5">
+              <Clock size={20} />
+            </div>
+            <div>
+              <h4 className="font-bold text-amber-950 text-sm m-0">
+                Có {customsHoldOrdersOnTrips.length} đơn hàng đang Tắc thông quan tại điểm lấy hàng!
+              </h4>
+              <p className="text-xs text-amber-800 mt-0.5 m-0">
+                Liên hệ khách hàng bổ sung chứng từ gửi đội Ops. Khi thông quan xong, bấm mở khóa cho tài xế bốc hàng; nếu không kịp, rút xe về bãi và chuyển lưu kho.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5">
+            {customsHoldOrdersOnTrips.map((co) => {
+              const targetKey = co.id || co.order_code;
+              return (
+                <div
+                  key={`${co.trip_id}-${co.order_code}`}
+                  className="bg-white rounded-xl border border-amber-200 p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-bold text-amber-800 text-sm">
+                        Đơn: {co.order_code}
+                      </span>
+                      <Tag color="purple" className="m-0 text-[10px]">
+                        Chuyến {co.trip_id} ({co.plate} • {co.driver_name})
+                      </Tag>
+                      <Tag color="gold" className="m-0 text-[10px] font-bold">
+                        Chờ thông quan
+                      </Tag>
+                    </div>
+                    <div className="text-gray-600">
+                      Khách hàng: <b>{co.customer}</b> — Tài xế đang bị khóa bước bốc hàng chờ xác nhận thông quan.
+                    </div>
+                  </div>
+
+                  {!isReadOnly && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={processingHoldOrderId === targetKey}
+                        icon={<CheckCircle2 size={13} />}
+                        onClick={() => handleQuickCustomsCleared(co)}
+                        className="bg-emerald-600 hover:bg-emerald-700 border-none font-bold text-xs"
+                      >
+                        Thông quan xong — Mở khóa tài xế
+                      </Button>
+                      <Button
+                        size="small"
+                        danger
+                        loading={processingHoldOrderId === targetKey}
+                        icon={<Warehouse size={13} />}
+                        onClick={() => handleQuickReleaseDriverFromHold(co)}
+                        className="font-bold text-xs"
+                      >
+                        Lưu kho &amp; Rút xe về bãi
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Banner Cảnh báo Khách không nhận hàng — Điều tài xế về Kho ALS */}
       {refusedOrdersOnTrips.length > 0 && (
         <div className="p-4 bg-gradient-to-r from-red-50 via-orange-50 to-amber-50 border-2 border-red-300 rounded-xl space-y-3 shadow-xs">
@@ -363,7 +515,7 @@ export default function TripMonitoringTab({
                 Có {refusedOrdersOnTrips.length} đơn hàng bị khách từ chối nhận tại điểm giao — Hãy điều tài xế về Kho ALS!
               </h4>
               <p className="text-xs text-red-800 mt-0.5 m-0">
-                Chọn Kho ALS để thêm điểm dừng hoàn hàng cho tài xế trên Driver PWA, hoặc xác nhận đóng đơn sau khi hàng đã hạ xuống kho lưu giữ ALS.
+                Chọn Kho ALS để thêm điểm dừng hoàn hàng cho tài xế trên ứng dụng Tài xế, hoặc xác nhận đóng đơn sau khi hàng đã hạ xuống kho lưu giữ ALS.
               </p>
             </div>
           </div>
@@ -434,16 +586,6 @@ export default function TripMonitoringTab({
                       >
                         {ro.has_return_stop ? 'Đổi Kho ALS' : 'Điều về Kho ALS'}
                       </Button>
-                      <Button
-                        size="small"
-                        type="primary"
-                        loading={redirectingOrderId === targetKey}
-                        icon={<CheckCircle2 size={13} />}
-                        onClick={() => handleQuickRedirectWarehouse(ro, true)}
-                        className="bg-emerald-600 hover:bg-emerald-700 border-none font-bold text-xs"
-                      >
-                        Đã hạ kho &amp; Đóng đơn
-                      </Button>
                     </div>
                   )}
                 </div>
@@ -463,7 +605,7 @@ export default function TripMonitoringTab({
               </div>
               <div>
                 <h4 className="font-bold text-orange-950 text-sm">
-                  Cần đổi tài xế (Re-assign): Có {leaveReassignments.length} chuyến xe có tài xế được Quản lý duyệt nghỉ đột xuất!
+                  Cần đổi tài xế: Có {leaveReassignments.length} chuyến xe có tài xế được Quản lý duyệt nghỉ đột xuất!
                 </h4>
                 <p className="text-xs text-orange-800 mt-0.5">
                   Vui lòng chọn tài xế thay thế để kịp tiến độ xuất phát và giữ nguyên kế hoạch vận tải.
@@ -621,9 +763,9 @@ export default function TripMonitoringTab({
               placeholder="Lọc theo trạng thái"
             >
               <Option value="ALL">Tất cả trạng thái chuyến</Option>
-              <Option value="IN_TRANSIT">Đang chạy trên đường (In-Transit)</Option>
-              <Option value="LATE_RISK">Cảnh báo trễ giờ (Late-risk)</Option>
-              <Option value="INCIDENT">Đang gặp sự cố (Incident)</Option>
+              <Option value="IN_TRANSIT">Đang chạy trên đường</Option>
+              <Option value="LATE_RISK">Cảnh báo trễ giờ</Option>
+              <Option value="INCIDENT">Đang gặp sự cố</Option>
               <Option value="COMPLETED">Đã hoàn thành giao hàng</Option>
               <Option value="CANCELLED">Đã hủy chuyến</Option>
             </Select>

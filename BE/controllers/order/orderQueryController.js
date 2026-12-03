@@ -1,3 +1,5 @@
+const { describeAccounting } = require("../../services/oversight/accountingConfirmationService");
+const { orderAmounts } = require("../../services/oversight/deliveredOrdersReportService");
 const prisma = require("../../config/prisma");
 const jwt = require("jsonwebtoken");
 const {
@@ -11,7 +13,7 @@ const {
   mapOrderWithRelations,
 } = require("./orderQueryFormatter");
 const claimService = require("../../services/claimService");
-const { getOrderByToken, publicQuickLookupOrder } = require("./orderCustomerViewController");
+const { getOrderByToken, publicQuickLookupOrder, sendTrackingLinkFromLookup } = require("./orderCustomerViewController");
 const { getPublicCaptcha } = require("./orderPublicCaptchaController");
 
 // 1. LẤY TOÀN BỘ DANH SÁCH ĐƠN HÀNG
@@ -600,6 +602,10 @@ const getAllOrders = async (req, res) => {
         invoice_number: meta.invoice_number || null,
         invoice_issued_at: meta.invoice_issued_at || null,
         invoice_data: meta.invoice || null,
+        // Kế toán xác nhận qua file Excel (chỉ có khi quản lý đã ghi nhận)
+        accounting: meta.accounting
+          ? describeAccounting(meta.accounting, orderAmounts(order).revenue_total)
+          : null,
         flight_arrival_date: meta.flight_arrival_date || null,
         flight_arrival_time: meta.flight_arrival_time || null,
         flight_datetime: meta.flight_datetime || null,
@@ -651,6 +657,24 @@ const submitGuestClaimByToken = async (req, res) => {
   }
 };
 
+// Khách bổ sung hồ sơ bồi thường (nội dung + ảnh) khi hồ sơ còn chờ thẩm định
+const supplementGuestClaim = async (req, res) => {
+  try {
+    const { token, claimId } = req.params;
+    const claim = await claimService.supplementGuestClaimByToken(token, claimId, req.body);
+    return res.json({
+      message: `Đã bổ sung hồ sơ ${claim.claim_code}. NEXLOG sẽ tiếp tục thẩm định và phản hồi sớm nhất.`,
+      claim,
+    });
+  } catch (err) {
+    console.error("supplementGuestClaim Error:", err);
+    return res.status(err.statusCode || 400).json({
+      message: err.message || "Không thể bổ sung hồ sơ bồi thường",
+      error: err.message,
+    });
+  }
+};
+
 const confirmGuestClaimPayment = async (req, res) => {
   try {
     const { token } = req.params;
@@ -672,7 +696,9 @@ module.exports = {
   getAllOrders,
   getOrderByToken,
   publicQuickLookupOrder,
+  sendTrackingLinkFromLookup,
   submitGuestClaimByToken,
   confirmGuestClaimPayment,
+  supplementGuestClaim,
   getPublicCaptcha,
 };

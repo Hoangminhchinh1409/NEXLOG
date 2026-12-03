@@ -1,21 +1,20 @@
 import { useState, useEffect } from 'react';
-import { Modal, Button, Input, InputNumber, Tag, Select, Checkbox, Radio, Upload, Image, message } from 'antd';
-import { AlertTriangle, ArrowUpRight, RotateCcw, Camera, CheckCircle2, FilePlus2, PhoneCall, Upload as UploadIcon } from 'lucide-react';
+import { Modal, Button, Input, Tag, Select, Checkbox, Radio, Image, message } from 'antd';
+import { AlertTriangle, ArrowUpRight, RotateCcw, Camera, CheckCircle2, PhoneCall } from 'lucide-react';
 import { dispatcherApi } from '../../../api/dispatcherApi';
-import { uploadApi } from '../../../api/uploadApi';
 
 const { Option } = Select;
 
 const INCIDENT_TYPE_OPTIONS = [
-  { value: 'Mechanical Breakdown', label: 'Hỏng xe giữa đường (Mechanical Breakdown)' },
-  { value: 'Traffic Accident', label: 'Tai nạn giao thông (Traffic Accident)' },
-  { value: 'Cargo Damage', label: 'Hư hỏng hàng hóa (Cargo Damage)' },
-  { value: 'Cargo Theft/Loss', label: 'Thất thoát / Mất cắp hàng hóa (Cargo Theft/Loss)' },
-  { value: 'Traffic Congestion', label: 'Ùn tắc / Cấm đường (Traffic Congestion)' },
-  { value: 'Weather Delay', label: 'Chậm trễ do thời tiết (Weather Delay)' },
-  { value: 'Delivery Delay', label: 'Giao trễ gây thiệt hại cho khách (Delivery Delay)' },
-  { value: 'Wrong Delivery', label: 'Giao nhầm / sai địa chỉ / sai người nhận (Wrong Delivery)' },
-  { value: 'Other', label: 'Sự cố khác (Other)' }
+  { value: 'Mechanical Breakdown', label: 'Hỏng xe giữa đường' },
+  { value: 'Traffic Accident', label: 'Tai nạn giao thông' },
+  { value: 'Cargo Damage', label: 'Hư hỏng hàng hóa' },
+  { value: 'Cargo Theft/Loss', label: 'Thất thoát / Mất cắp hàng hóa' },
+  { value: 'Traffic Congestion', label: 'Ùn tắc / Cấm đường' },
+  { value: 'Weather Delay', label: 'Chậm trễ do thời tiết' },
+  { value: 'Delivery Delay', label: 'Giao trễ gây thiệt hại cho khách' },
+  { value: 'Wrong Delivery', label: 'Giao nhầm / sai địa chỉ / sai người nhận' },
+  { value: 'Other', label: 'Sự cố khác' }
 ];
 
 const normalizeTypeCode = (rawType) => {
@@ -72,17 +71,11 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
     typeof incident.cargo_affected === 'boolean' ? incident.cargo_affected : null
   );
   const [selectedType, setSelectedType] = useState(initialType);
-  const [mode, setMode] = useState(hasPendingCallClaim ? 'RECORD_CALL' : 'RESOLVE'); // 'RESOLVE' | 'REPLACE' | 'ESCALATE' | 'CREATE_CLAIM' | 'RECORD_CALL'
+  const [mode, setMode] = useState(hasPendingCallClaim ? 'RECORD_CALL' : 'RESOLVE'); // 'RESOLVE' | 'REPLACE' | 'ESCALATE' | 'RECORD_CALL'
   const [replacementTruck, setReplacementTruck] = useState(null);
   const [replacementDriver, setReplacementDriver] = useState(null);
   const [newSealNumber, setNewSealNumber] = useState('');
   const [replacementReason, setReplacementReason] = useState('Hỏng xe giữa đường cần chuyển tải gấp');
-  const [claimOrderId, setClaimOrderId] = useState(initialFirstTripOrder ? initialFirstTripOrder.id : null);
-  const [claimType, setClaimType] = useState('Damage');
-  const [claimAmount, setClaimAmount] = useState(0);
-  const [claimReason, setClaimReason] = useState(incident.description || '');
-  const [customerInformed, setCustomerInformed] = useState(false);
-  const [claimFileList, setClaimFileList] = useState([]);
   const [callContactPhone, setCallContactPhone] = useState(initialFirstTripOrder?.contact_phone || '');
   const [callNote, setCallNote] = useState('');
   const [trucks, setTrucks] = useState([]);
@@ -193,55 +186,15 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
         cargo_affected: cargoAffectedOnEscalate,
         escalation_reason: escalationReason.trim()
       };
+      await onResolveSuccess?.(incident.raw_id || incident.id, payload);
       if (cargoAffectedOnEscalate) {
-        await dispatcherApi.updateIncidentStatus(incident.raw_id || incident.id, payload);
-        message.success('Đã chuyển tiếp sự cố lên Quản lý. Tiếp tục thông báo khách hàng và tạo yêu cầu bồi thường.');
-        await onClaimCreated?.();
-        setMode('CREATE_CLAIM');
-      } else {
-        await onResolveSuccess?.(incident.raw_id || incident.id, payload);
-        onCancel();
+        message.info('Khi khách hàng gửi yêu cầu bồi thường từ trang tra cứu đơn hàng, hồ sơ sẽ tự động chuyển lên Quản lý xét duyệt.');
       }
+      onCancel();
     } catch (err) {
       if (!err?._handledToast) {
         message.error(err.message || 'Lỗi khi chuyển tiếp sự cố lên Quản lý');
       }
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleCreateClaim = async () => {
-    if (!claimOrderId) {
-      message.error('Vui lòng chọn đơn hàng bị ảnh hưởng!');
-      return;
-    }
-    if (!customerInformed) {
-      message.warning('Vui lòng xác nhận đã thông báo tình hình sự cố cho khách hàng.');
-      return;
-    }
-    if (!claimReason.trim()) {
-      message.error('Vui lòng nhập mô tả thiệt hại / lý do tạo yêu cầu bồi thường!');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const evidencePhotos = claimFileList
-        .map((f) => f.url || f.response?.url)
-        .filter(Boolean);
-      const res = await dispatcherApi.createClaim({
-        incident_id: incident.raw_id || incident.id,
-        order_id: claimOrderId,
-        claim_type: claimType,
-        amount: Number(claimAmount || 0),
-        reason: claimReason.trim(),
-        evidence_photos: evidencePhotos
-      });
-      message.success(res?.message || 'Đã tạo yêu cầu bồi thường và gửi cảnh báo cho Quản lý!');
-      await onClaimCreated?.();
-      onCancel();
-    } catch (err) {
-      message.error(err.message || 'Lỗi khi tạo yêu cầu bồi thường');
     } finally {
       setSubmitting(false);
     }
@@ -272,7 +225,7 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
   const handleEndTripTotalLoss = () => {
     Modal.confirm({
       title: 'Xác nhận kết thúc chuyến (Tổn thất 100%)?',
-      content: 'Chuyến xe sẽ chuyển sang Hoàn thành, đơn hàng chuyển sang Giao hàng ngoại lệ (Delivered Exception), xe/tài xế được giải phóng và hồ sơ sự cố sẽ chuyển lên Quản lý (BR-25).',
+      content: 'Chuyến xe sẽ chuyển sang Hoàn thành, đơn hàng chuyển sang Giao hàng ngoại lệ, xe/tài xế được giải phóng và hồ sơ sự cố sẽ chuyển lên Quản lý.',
       okText: 'Xác nhận kết thúc chuyến',
       okType: 'danger',
       cancelText: 'Hủy',
@@ -282,7 +235,7 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
           const noteText =
             escalationReason.trim() ||
             resolutionNote.trim() ||
-            'Tổn thất toàn bộ hàng hóa - kết thúc chuyến khẩn cấp (BR-25)';
+            'Tổn thất toàn bộ hàng hóa - kết thúc chuyến khẩn cấp';
           const payload = {
             status: 'END_TRIP_TOTAL_LOSS',
             type: selectedType,
@@ -388,29 +341,7 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
             icon={<ArrowUpRight size={14} />}
             onClick={handleEscalateToManager}
           >
-            {cargoAffectedOnEscalate ? 'Chuyển Quản lý & Tạo Claim' : 'Xác nhận chuyển Quản lý'}
-          </Button>
-        ),
-        !isDecisionLocked && canEscalateToManager && mode !== 'CREATE_CLAIM' && (
-          <Button
-            key="createClaimMode"
-            icon={<FilePlus2 size={14} />}
-            className="border-orange-500 text-orange-600 hover:bg-orange-50"
-            onClick={() => setMode('CREATE_CLAIM')}
-          >
-            Hàng ảnh hưởng → Tạo Claim
-          </Button>
-        ),
-        !isDecisionLocked && canEscalateToManager && mode === 'CREATE_CLAIM' && (
-          <Button
-            key="confirmCreateClaim"
-            type="primary"
-            loading={submitting}
-            className="bg-orange-600 hover:bg-orange-700 font-bold"
-            icon={<FilePlus2 size={14} />}
-            onClick={handleCreateClaim}
-          >
-            Tạo yêu cầu bồi thường (Pending)
+            Xác nhận chuyển Quản lý
           </Button>
         ),
         !isDecisionLocked && canEscalateToManager && (
@@ -504,7 +435,7 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
           )}
           {Array.isArray(incident.claims) && incident.claims.length > 0 && (
             <div className="mt-3 pt-2 border-t border-red-200/70 flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="font-bold text-red-900">Claim đã tạo:</span>
+              <span className="font-bold text-red-900">Yêu cầu bồi thường đã tạo:</span>
               {incident.claims.map((cl) => (
                 <Tag key={cl.id} color="orange" className="font-mono font-bold m-0">
                   {cl.claim_code} ({cl.status})
@@ -697,7 +628,7 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
                 className="flex flex-col gap-1.5 text-xs"
               >
                 <Radio value={true}>
-                  <b>Có</b> — Hàng khách bị ảnh hưởng (chuyển tiếp xong sẽ mở form thông báo khách &amp; tạo Claim)
+                  <b>Có</b> — Hàng khách bị ảnh hưởng (chuyển sự cố lên Quản lý; khách hàng tự gửi yêu cầu bồi thường qua trang tra cứu đơn hàng để chuyển tiếp lên Quản lý duyệt)
                 </Radio>
                 {/* Loại không tự thuộc diện bồi thường chỉ được chuyển khi hàng bị ảnh hưởng (BE cũng kiểm tra) */}
                 {isEligibleByType && (
@@ -712,91 +643,6 @@ function IncidentDetailsModalContent({ open, incident, onCancel, onResolveSucces
                 </div>
               )}
             </div>
-          </div>
-        ) : mode === 'CREATE_CLAIM' ? (
-          <div className="p-4 bg-orange-50/60 rounded-xl border border-orange-200 space-y-3 text-xs">
-            <div className="font-bold text-orange-900 uppercase flex items-center gap-1.5">
-              <FilePlus2 size={15} /> Thông báo khách hàng &amp; Tạo Yêu cầu Bồi thường (BF-04)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="font-bold text-gray-700 block mb-1">Đơn hàng bị ảnh hưởng *</label>
-                <Select
-                  className="w-full"
-                  placeholder="Chọn đơn hàng trên chuyến..."
-                  value={claimOrderId}
-                  onChange={setClaimOrderId}
-                >
-                  {(incident.trip_orders || []).map((ord) => (
-                    <Option key={ord.id} value={ord.id}>
-                      {ord.order_code} · {ord.customer_name}{ord.contact_phone ? ` (${ord.contact_phone})` : ''}
-                    </Option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label className="font-bold text-gray-700 block mb-1">Loại thiệt hại *</label>
-                <Select className="w-full" value={claimType} onChange={setClaimType}>
-                  <Option value="Damage">Hư hỏng hàng hóa (Damage)</Option>
-                  <Option value="Shortage">Thiếu hụt hàng hóa (Shortage)</Option>
-                  <Option value="Loss">Thất lạc / Mất hàng (Loss)</Option>
-                </Select>
-              </div>
-            </div>
-            <div>
-              <label className="font-bold text-gray-700 block mb-1">Số tiền bồi thường ước tính (VNĐ)</label>
-              <InputNumber
-                className="w-full"
-                min={0}
-                step={100000}
-                value={claimAmount}
-                onChange={(v) => setClaimAmount(v ?? 0)}
-                formatter={(v) => (v ? `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '')}
-                parser={(v) => (v ? v.replace(/,/g, '') : '')}
-              />
-            </div>
-            <div>
-              <label className="font-bold text-gray-700 block mb-1">Mô tả thiệt hại &amp; Lý do tạo Claim *</label>
-              <Input.TextArea
-                rows={3}
-                value={claimReason}
-                onChange={(e) => setClaimReason(e.target.value)}
-                placeholder="Ghi rõ tình trạng hàng hóa bị ảnh hưởng và nội dung đã trao đổi với khách hàng..."
-              />
-            </div>
-            <div>
-              <label className="font-bold text-gray-700 block mb-1">Ảnh bằng chứng đính kèm (Tối đa 5 ảnh)</label>
-              <Upload
-                listType="picture-card"
-                maxCount={5}
-                multiple
-                accept="image/*"
-                fileList={claimFileList}
-                onChange={({ fileList }) => setClaimFileList(fileList)}
-                customRequest={async ({ file, onSuccess, onError }) => {
-                  try {
-                    const uploaded = await uploadApi.uploadToCloudinary(file, 'nexlog/claims');
-                    onSuccess?.({ url: uploaded.url });
-                    message.success('Đã tải ảnh bằng chứng lên Cloudinary.');
-                  } catch (err) {
-                    message.error(err?.message || 'Lỗi tải ảnh lên Cloudinary');
-                    onError?.(err);
-                  }
-                }}
-              >
-                <div className="flex flex-col items-center text-gray-500">
-                  <UploadIcon size={16} />
-                  <span className="text-[11px] mt-1">Tải ảnh</span>
-                </div>
-              </Upload>
-            </div>
-            <Checkbox
-              checked={customerInformed}
-              onChange={(e) => setCustomerInformed(e.target.checked)}
-              className="text-xs font-semibold text-orange-950"
-            >
-              Đã thông báo sự cố ảnh hưởng hàng hóa cho khách hàng liên quan
-            </Checkbox>
           </div>
         ) : (
           <div>

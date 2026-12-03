@@ -423,6 +423,28 @@ const reviewExtraFee = async (req, res) => {
       }
     }
 
+    // Thông báo cho tài xế đề xuất phụ phí khi Điều phối viên duyệt / từ chối
+    if (existing.recorded_by && existing.recorded_by !== actorId) {
+      try {
+        const amountText = Number(updated.amount || 0).toLocaleString('vi-VN');
+        const reasonNote = note && String(note).trim() ? ` Lý do: ${String(note).trim()}` : '';
+        await prisma.notifications.create({
+          data: {
+            user_account_id: existing.recorded_by,
+            target_type: 'EXTRA_FEE',
+            target_id: updated.trip_id || updated.id,
+            message:
+              targetStatus === 'CONFIRMED'
+                ? `Đề xuất phụ phí (${updated.fee_type} - ${amountText} VNĐ) của bạn đã được Điều phối viên duyệt.`
+                : `Đề xuất phụ phí (${updated.fee_type} - ${amountText} VNĐ) của bạn đã bị từ chối.${reasonNote}`,
+            created_time: new Date()
+          }
+        });
+      } catch (notifyErr) {
+        console.warn('reviewExtraFee driver notification warning:', notifyErr.message);
+      }
+    }
+
     return res.json({
       message: targetStatus === 'CONFIRMED'
         ? (emailSent
@@ -643,6 +665,7 @@ const resumeOrderFromHoldOrWarehouse = async (req, res) => {
       warehouse_name = '',
       warehouse_address = '',
       scheduled_redelivery_date = '',
+      waiting_fee = 0,
       storage_fee = 0,
       new_seal_fee = 0,
       redelivery_fee = 0,
@@ -664,6 +687,7 @@ const resumeOrderFromHoldOrWarehouse = async (req, res) => {
     const actorId = BigInt(Number(req.user?.id || 3));
 
     const addedFees = [];
+    const pWaiting = Math.round(Number(waiting_fee || 0));
     const pStorage = Math.round(Number(storage_fee || 0));
     const pSeal = Math.round(Number(new_seal_fee || 0));
     const pRedelivery = Math.round(Number(redelivery_fee || 0));
@@ -714,6 +738,7 @@ const resumeOrderFromHoldOrWarehouse = async (req, res) => {
       });
 
       const feeEntries = [
+        { amount: pWaiting, type: 'Waiting', label: 'Phí chờ xe', reason: note || 'Phí chờ xe tại điểm lấy/giao hàng' },
         { amount: pStorage, type: 'Storage', label: 'Phí lưu kho ALS', reason: note || 'Phí lưu kho chờ giao lại / thông quan' },
         { amount: pSeal, type: 'Seal', label: 'Phí kẹp niêm phong chì mới', reason: note || 'Cấp kẹp chì mới cho chuyến giao lại' },
         { amount: pRedelivery, type: 'Redelivery', label: 'Phí điều xe & công tài xế giao lại', reason: note || 'Chi phí điều xe mới và tài xế giao lại từ kho ALS' }
@@ -754,8 +779,40 @@ const resumeOrderFromHoldOrWarehouse = async (req, res) => {
       resume_mode: mode,
       scheduled_redelivery_date: scheduled_redelivery_date || null,
       stored_in_warehouse: false,
+      redirected_to_warehouse: false,
       driver_returned_from_hold: false
     }, Number(actorId));
+
+    // Nếu thông quan hoàn tất & tài xế vẫn đang đợi tại điểm lấy -> gửi thông báo mở khóa cho tài xế
+    if (mode === 'CUSTOMS_CLEARED' && !meta.driver_returned_from_hold) {
+      try {
+        const driverModel = require('../../models/driverModel');
+        const activeStops = await prisma.trip_stops.findMany({
+          where: { order_id: currentOrder.id, status: { not: 'Done' } },
+          select: { trip_id: true }
+        });
+        const tripIds = [...new Set(activeStops.map((s) => s.trip_id).filter(Boolean))];
+        if (tripIds.length > 0) {
+          const tripDrivers = await prisma.trip_drivers.findMany({
+            where: { trip_id: { in: tripIds }, released_time: null },
+            include: { driver_profiles: true }
+          });
+          for (const td of tripDrivers) {
+            const driverUserId = td.driver_profiles?.user_account_id;
+            if (driverUserId) {
+              await driverModel.createSystemNotification({
+                userAccountId: Number(driverUserId),
+                targetType: 'TRIP',
+                targetId: Number(tripIds[0]),
+                message: `[THÔNG QUAN HOÀN TẤT] Đơn ${currentOrder.order_code} đã hoàn tất thông quan. Bạn có thể bấm Bắt đầu bốc hàng để tiếp tục hành trình!`
+              });
+            }
+          }
+        }
+      } catch (notifErr) {
+        console.warn('resumeOrderFromHoldOrWarehouse notify driver warning:', notifErr.message);
+      }
+    }
 
     // Gửi Gmail xác nhận phụ phí cho khách hàng nếu có phát sinh
     let emailSent = false;
@@ -765,7 +822,7 @@ const resumeOrderFromHoldOrWarehouse = async (req, res) => {
         const { sendExtraFeeNotificationEmail } = require('../../services/emailService');
         const totalConfirmed = (currentOrder.extra_fees || [])
           .filter((f) => String(f.status || '').toUpperCase() === 'CONFIRMED')
-          .reduce((s, f) => s + Number(f.amount || 0), 0) + pStorage + pSeal + pRedelivery;
+          .reduce((s, f) => s + Number(f.amount || 0), 0) + pWaiting + pStorage + pSeal + pRedelivery;
         const mailRes = await sendExtraFeeNotificationEmail({
           customerEmail,
           customerName: currentOrder.customers?.company_name || currentOrder.receiver_name || 'Quý khách',

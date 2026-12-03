@@ -46,6 +46,8 @@ export default function OrderOverviewTab({
   setAdjustmentReason,
   proposedVehicleType,
   setProposedVehicleType,
+  proposedSplitVehicles = [],
+  setProposedSplitVehicles,
   vehicleAnalysisNote,
   setVehicleAnalysisNote,
   vehicleRecommendation,
@@ -54,8 +56,7 @@ export default function OrderOverviewTab({
   documents = [],
   setDocuments,
   onOpenAssistant,
-  onOpen3DModal,
-  onOpenSplitModal
+  onOpen3DModal
 }) {
   const cleanPhone = (order.customer_phone || '').replace(/[^0-9]/g, '');
   const isClosed = order.status === 'CANCELLED' || order.status === 'CLOSED';
@@ -91,7 +92,7 @@ export default function OrderOverviewTab({
         status: vendorTargetStatus,
         note: vendorNote
       });
-      message.success(res?.message || `Đã cập nhật trạng thái Vendor sang ${vendorTargetStatus}`);
+      message.success(res?.message || 'Đã cập nhật trạng thái đơn nhà xe đối tác');
       onUpdateOrder?.({
         ...order,
         status: vendorTargetStatus
@@ -101,7 +102,7 @@ export default function OrderOverviewTab({
         window.dispatchEvent(new CustomEvent('nexlog_orders_updated'));
       }
     } catch (err) {
-      message.error(err?.message || 'Lỗi khi cập nhật trạng thái đơn Vendor');
+      message.error(err?.message || 'Lỗi khi cập nhật trạng thái đơn nhà xe đối tác');
     } finally {
       setVendorUpdating(false);
     }
@@ -109,8 +110,8 @@ export default function OrderOverviewTab({
 
   const isRefusalOrder =
     order.status === 'DELIVERED_EXCEPTION' ||
-    order.raw_status === 'DELIVERED_EXCEPTION' ||
-    Boolean(order.refusal_reason);
+    order.status === 'STORED_IN_WAREHOUSE' ||
+    (order.status === 'CLOSED' && Boolean(order.refusal_reason));
 
   useEffect(() => {
     if (isRefusalOrder) {
@@ -207,7 +208,7 @@ export default function OrderOverviewTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="font-bold text-indigo-950 text-sm m-0">
-                Đơn hàng đang giao Vendor vận chuyển {order.vendor_name ? `(${order.vendor_name})` : ''}
+                Đơn hàng đang giao nhà xe đối tác vận chuyển {order.vendor_name ? `(${order.vendor_name})` : ''}
               </h4>
               <p className="text-xs text-indigo-700 m-0 mt-0.5">
                 Mã vận đơn đối tác: <b>{order.vendor_tracking_code || 'Chưa có'}</b> — Cập nhật tiến độ thủ công khi đối tác báo trạng thái.
@@ -222,16 +223,16 @@ export default function OrderOverviewTab({
                 onChange={setVendorTargetStatus}
                 className="sm:w-56"
                 options={[
-                  { value: 'PICKED_UP', label: 'PICKED_UP — Đã lấy hàng' },
-                  { value: 'IN_TRANSIT', label: 'IN_TRANSIT — Đang vận chuyển' },
-                  { value: 'DELIVERED', label: 'DELIVERED — Đã giao thành công' },
-                  { value: 'DELIVERED_EXCEPTION', label: 'DELIVERED_EXCEPTION — Sự cố / Từ chối' }
+                  { value: 'PICKED_UP', label: 'Đã lấy hàng' },
+                  { value: 'IN_TRANSIT', label: 'Đang vận chuyển' },
+                  { value: 'DELIVERED', label: 'Đã giao thành công' },
+                  { value: 'DELIVERED_EXCEPTION', label: 'Giao hàng ngoại lệ / Từ chối' }
                 ]}
               />
               <Input
                 value={vendorNote}
                 onChange={(e) => setVendorNote(e.target.value)}
-                placeholder="Ghi chú từ đối tác Vendor / Link POD..."
+                placeholder="Ghi chú từ nhà xe đối tác / Đường dẫn biên bản giao hàng..."
                 className="flex-1 text-xs"
               />
               <Button
@@ -240,7 +241,7 @@ export default function OrderOverviewTab({
                 onClick={handleManualVendorStatusUpdate}
                 className="bg-indigo-600 hover:bg-indigo-700 text-xs font-bold"
               >
-                Cập nhật trạng thái Vendor
+                Cập nhật trạng thái nhà xe
               </Button>
             </div>
           )}
@@ -291,42 +292,55 @@ export default function OrderOverviewTab({
               )}
 
               {!(order.is_closed || order.status === 'CLOSED') ? (
-                !readOnly ? (
-                  <div className="pt-2 border-t border-red-100 space-y-2">
+                order.status === 'STORED_IN_WAREHOUSE' ? (
+                  <div className="pt-2 border-t border-emerald-200 space-y-2">
+                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium">
+                      ✓ Tài xế đã hạ hàng lưu giữ an toàn tại <b>{order.warehouse_name || 'Kho ALS'}</b>. Vui lòng chuyển sang tab <b>Thông quan / Lưu kho &amp; Giao lại</b> để lên lịch giao lại (xe mới, tài xế mới).
+                    </div>
+                    {!readOnly && (
+                      <Button
+                        size="small"
+                        danger
+                        loading={redirectLoading}
+                        onClick={() => handleRedirectOrCloseRefusedOrder(true)}
+                        className="text-xs font-semibold"
+                      >
+                        Đóng đơn (Khách không giao lại)
+                      </Button>
+                    )}
+                  </div>
+                ) : order.redirected_to_warehouse ? (
+                  <div className="pt-2 border-t border-amber-200">
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-medium">
+                      ✓ Đã phát lệnh điều tài xế chở hàng về <b>{order.warehouse_name || 'Kho ALS'}</b>. Đang chờ tài xế đến kho dỡ hàng và chụp ảnh minh chứng để chuyển sang bước lên lịch giao lại.
+                    </div>
+                  </div>
+                ) : !readOnly ? (
+                  <div className="pt-2 border-t border-red-100 space-y-2.5">
                     <label className="font-bold text-gray-800 block">
                       Chọn Kho ALS nhận hàng hoàn trả / lưu giữ:
                     </label>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <Select
-                        value={selectedAlsWarehouse}
-                        onChange={setSelectedAlsWarehouse}
-                        className="flex-1"
-                        options={alsWarehouses.map((w) => ({
-                          value: w.name,
-                          label: `${w.name}${w.address ? ` — ${w.address}` : ''}`
-                        }))}
-                      />
+                    <Select
+                      value={selectedAlsWarehouse}
+                      onChange={setSelectedAlsWarehouse}
+                      className="w-full"
+                      options={alsWarehouses.map((w) => ({
+                        value: w.name,
+                        label: `${w.name}${w.address ? ` — ${w.address}` : ''}`
+                      }))}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="primary"
                         loading={redirectLoading}
                         onClick={() => handleRedirectOrCloseRefusedOrder(false)}
                         className="bg-amber-600 hover:bg-amber-700 border-none font-bold text-xs"
                       >
-                        {order.redirected_to_warehouse
-                          ? 'Cập nhật Kho ALS điều về'
-                          : 'Điều tài xế về Kho ALS'}
-                      </Button>
-                      <Button
-                        type="primary"
-                        loading={redirectLoading}
-                        onClick={() => handleRedirectOrCloseRefusedOrder(true)}
-                        className="bg-emerald-600 hover:bg-emerald-700 border-none font-bold text-xs"
-                      >
-                        Đã hạ hàng tại Kho ALS &amp; Đóng đơn
+                        Điều tài xế về Kho ALS
                       </Button>
                     </div>
                     <p className="text-[11px] text-gray-500 italic m-0">
-                      * Bấm <b>&quot;Điều tài xế về Kho ALS&quot;</b> để tự động chèn thêm điểm dừng Kho ALS vào lộ trình của tài xế. Hoặc bấm <b>&quot;Đã hạ hàng tại Kho ALS &amp; Đóng đơn&quot;</b> nếu xe đã hoàn tất hạ hàng tại kho lưu giữ.
+                      * Bấm <b>&quot;Điều tài xế về Kho ALS&quot;</b> để tự động gửi lệnh và chèn điểm dừng trả hàng về kho xuống ứng dụng Tài xế. Sau khi tài xế chạy về kho, dỡ hàng và chụp ảnh minh chứng, đơn sẽ chuyển sang trạng thái <b>Đang lưu kho ALS</b> để lên lịch giao lại.
                     </p>
                   </div>
                 ) : (
@@ -381,28 +395,28 @@ export default function OrderOverviewTab({
       {/* Banner hướng dẫn luồng xử lý đối với đơn DRAFT */}
       {order.status === 'DRAFT' && (
         <div className="space-y-2">
-          {/* Thông báo nếu khách yêu cầu chia xe ngay từ lúc tạo đơn */}
+          {/* Thông báo nếu khách yêu cầu chia xe ngay từ lúc tạo đơn (giữ nguyên 1 đơn duy nhất, không tách hủy thành -1/-2) */}
           {(order.request_split_trucks || order.web_workflow?.request_split_trucks || order.split_details || order.web_workflow?.split_details) && (
             <div className="p-3.5 bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl border-2 border-indigo-300 text-xs flex flex-wrap items-center justify-between gap-2 shadow-xs">
               <div className="space-y-1">
                 <span className="font-bold text-indigo-950 text-sm flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-[18px] text-indigo-600">call_split</span>
-                  Khách hàng đã tích chọn &quot;Yêu cầu chia đi nhiều xe tải nhỏ&quot; khi tạo đơn:
+                  Đơn hàng tách nhiều xe (giữ nguyên 1 đơn duy nhất — xếp đầy xe lớn trước → xe nhỏ sau):
                 </span>
                 <div className="text-indigo-900 text-xs">
-                  • Mong muốn chia thành: <b>{(order.split_details || order.web_workflow?.split_details)?.split_count || 2} xe {(order.split_details || order.web_workflow?.split_details)?.vehicle_target_label || '2.5 tấn'}</b>
+                  • Phương án: <b>{vehicleRecommendation?.recommendedSpec?.label || `${(order.split_details || order.web_workflow?.split_details)?.split_count || 2} xe`}</b>
                 </div>
                 <div className="text-gray-600 text-[11px]">
                   • Lý do: <i>&ldquo;{(order.split_details || order.web_workflow?.split_details)?.reason || 'Đường kho hẹp / cấm xe to'}&rdquo;</i>
                 </div>
               </div>
-              {onOpenSplitModal && (
+              {onOpen3DModal && (
                 <Button
                   type="primary"
-                  onClick={onOpenSplitModal}
+                  onClick={() => onOpen3DModal(proposedVehicleType)}
                   className="bg-indigo-600 hover:bg-indigo-700 font-bold text-xs"
                 >
-                  Mở chia tách xe ngay
+                  Xem mô phỏng 3D từng xe
                 </Button>
               )}
             </div>
@@ -426,6 +440,8 @@ export default function OrderOverviewTab({
       <OrderVehicleRecommendationBox
         proposedVehicleType={proposedVehicleType}
         setProposedVehicleType={setProposedVehicleType}
+        proposedSplitVehicles={proposedSplitVehicles}
+        setProposedSplitVehicles={setProposedSplitVehicles}
         vehicleRecommendation={vehicleRecommendation}
         currentProposedSpec={currentProposedSpec}
         customerInitialSpec={customerInitialSpec}
@@ -434,7 +450,6 @@ export default function OrderOverviewTab({
         vehicleAnalysisNote={vehicleAnalysisNote}
         setVehicleAnalysisNote={setVehicleAnalysisNote}
         onOpen3DModal={onOpen3DModal}
-        onOpenSplitModal={onOpenSplitModal}
         isClosed={isClosed}
         isLocked={isLocked}
       />
@@ -490,14 +505,22 @@ export default function OrderOverviewTab({
               <div>
                 <div className="text-xs font-bold text-gray-800 flex items-center gap-2 flex-wrap">
                   <span>Giá cước thỏa thuận (kèm phương án xe):</span>
-                  <Tag color="geekblue" className="m-0 text-[10px] font-semibold">
-                    Phương án xe: {currentProposedSpec.label}
+                  <Tag color={pricingBreakdown?.isMultiTruck ? 'purple' : 'geekblue'} className="m-0 text-[10px] font-semibold">
+                    {pricingBreakdown?.isMultiTruck
+                      ? `Tổng cả ${pricingBreakdown.splitCount} xe: ${pricingBreakdown.splitSummaryLabel}`
+                      : `Phương án xe: ${currentProposedSpec.label}`}
                   </Tag>
                 </div>
                 <div className="text-[11px] text-gray-400 mt-0.5">
                   {canEditPrice ? (
                     <span className="flex items-center gap-1 flex-wrap">
-                      <span>Cước phí chốt với khách theo <b>{currentProposedSpec.shortLabel}</b> (Giá gợi ý hệ thống:</span>
+                      <span>
+                        {pricingBreakdown?.isMultiTruck ? (
+                          <>Tổng cước phí chốt cho <b>cả {pricingBreakdown.splitCount} xe</b> (Giá gợi ý hệ thống:</>
+                        ) : (
+                          <>Cước phí chốt với khách theo <b>{currentProposedSpec.shortLabel}</b> (Giá gợi ý hệ thống:</>
+                        )}
+                      </span>
                       <Popover
                         title={
                           <div className="flex items-center gap-1.5 font-bold text-xs text-indigo-700 py-0.5 border-b border-indigo-50">
@@ -508,19 +531,28 @@ export default function OrderOverviewTab({
                           <div className="text-xs space-y-2.5 p-1 w-80">
                             <div className="bg-gray-50 p-2.5 rounded-lg border border-gray-100 space-y-1.5 font-mono text-[11px]">
                               <div className="flex justify-between items-center text-gray-700 font-semibold border-b border-gray-200 pb-1 mb-1">
-                                <span>Loại xe: {currentProposedSpec.label}</span>
+                                <span>
+                                  {pricingBreakdown?.isMultiTruck
+                                    ? `Phương án: Tách ${pricingBreakdown.splitCount} xe`
+                                    : `Loại xe: ${currentProposedSpec.label}`}
+                                </span>
                                 <span className="text-indigo-600">{pricingBreakdown.timeSlot === 'AFTERNOON' ? 'Ca chiều (12-17h)' : 'Ca ngày (8-17h)'}</span>
                               </div>
-                              <div className="flex justify-between items-center text-gray-600">
-                                <span>1. {pricingBreakdown.isFixedRoute ? `Tuyến cố định (${pricingBreakdown.routeName}):` : `Cước vận tải (${pricingBreakdown.dist} km):`}</span>
-                                <span className="font-semibold text-gray-800">{(pricingBreakdown.baseFare || 0).toLocaleString()} đ</span>
-                              </div>
-                              <div className="flex justify-between items-center text-gray-600">
-                                <span>2. Phí dịch vụ làm thủ tục hải quan:</span>
-                                <span className="font-semibold text-gray-800">{(pricingBreakdown.customsFee || 0).toLocaleString()} đ</span>
-                              </div>
+                              {pricingBreakdown?.isMultiTruck ? (
+                                pricingBreakdown.perTruckBreakdown.map((t) => (
+                                  <div key={`truck-fare-${t.index}`} className="flex justify-between items-center text-gray-600">
+                                    <span>• Xe #{t.index} ({t.shortLabel}):</span>
+                                    <span className="font-semibold text-gray-800">{(t.baseFare || 0).toLocaleString()} đ</span>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="flex justify-between items-center text-gray-600">
+                                  <span>1. {pricingBreakdown.isFixedRoute ? `Tuyến cố định (${pricingBreakdown.routeName}):` : `Cước vận tải (${pricingBreakdown.dist} km):`}</span>
+                                  <span className="font-semibold text-gray-800">{(pricingBreakdown.baseFare || 0).toLocaleString()} đ</span>
+                                </div>
+                              )}
                               <div className="border-t border-gray-200 pt-1.5 mt-1 flex justify-between items-center text-gray-500 text-[10px]">
-                                <span>Tổng dự toán hệ thống:</span>
+                                <span>{pricingBreakdown?.isMultiTruck ? `Tổng dự toán cả ${pricingBreakdown.splitCount} xe:` : 'Tổng dự toán hệ thống:'}</span>
                                 <span className="font-bold text-gray-700">{(pricingBreakdown.totalRaw || 0).toLocaleString()} đ</span>
                               </div>
                             </div>
@@ -696,19 +728,6 @@ export default function OrderOverviewTab({
         </div>
       </div>
 
-      {/* Dịch vụ hải quan do khách hàng yêu cầu */}
-      {order.customs_service_required && (
-        <div className="p-3 bg-cyan-50/80 rounded-xl border border-cyan-200 text-xs text-cyan-950 flex items-center justify-between gap-2">
-          <div>
-            <b>Khách hàng yêu cầu dịch vụ làm thủ tục hải quan</b>
-            <span className="text-cyan-800 ml-1.5">
-              (Phí dịch vụ dự kiến: {Number(order.customs_fee || 500000).toLocaleString('vi-VN')} VNĐ)
-            </span>
-          </div>
-          <Tag color="cyan" className="m-0 font-bold">Hải quan</Tag>
-        </div>
-      )}
-
       {/* 4 Chỉ số hàng hóa */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="p-3 bg-blue-50/50 rounded-xl border border-blue-100 text-center">
@@ -752,9 +771,19 @@ export default function OrderOverviewTab({
           <div className="space-y-2">
             {order.items.map((item, idx) => {
               const count = Number(item.package_count || item.quantity) || 1;
-              const unitW = Number(item.weight) || 0;
-              const totalW = unitW * count;
-              const unit = item.package_unit || item.package_type || 'Kiện';
+              const rawTotalW = Number(item.actual_weight_kg ?? item.total_weight_kg ?? item.weight_kg ?? 0);
+              const rawUnitW = Number(item.weight_per_unit ?? item.weight ?? 0);
+              let totalW = rawTotalW > 0 ? rawTotalW : (rawUnitW > 0 ? rawUnitW * count : 0);
+              if (totalW <= 0 && order.items.length === 1) {
+                totalW = Number(order.weight || order.weight_kg || 0);
+              }
+              const unitW =
+                rawUnitW > 0
+                  ? rawUnitW
+                  : count > 0 && totalW > 0
+                    ? Math.round((totalW / count) * 10) / 10
+                    : 0;
+              const unit = item.package_unit || item.package_type || item.unit || 'Kiện';
               const l = item.length_cm || item.length || 0;
               const w = item.width_cm || item.width || 0;
               const h = item.height_cm || item.height || 0;

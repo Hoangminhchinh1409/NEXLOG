@@ -13,7 +13,6 @@ export default function IncidentDecisionModals({
   setRejectionReason,
   contactHotline,
   setContactHotline,
-  onPreviewRejectionEmail,
   isRequestInfoModalOpen,
   setIsRequestInfoModalOpen,
   handleConfirmRequestMoreInfo,
@@ -45,7 +44,7 @@ export default function IncidentDecisionModals({
             type="warning"
             showIcon
             title={<b className="text-xs">Lưu ý quyết định từ chối</b>}
-            description="Quyết định từ chối bồi thường dựa trên căn cứ Hợp đồng sẽ tự động gửi email thông báo cho Khách hàng và chuyển sang trạng thái ĐÃ TỪ CHỐI (REJECTED) để Điều phối viên gọi điện thông báo trước khi đóng hồ sơ."
+            description="Quyết định từ chối bồi thường dựa trên căn cứ Hợp đồng sẽ tự động gửi email thông báo cho Khách hàng và chuyển sang trạng thái ĐÃ TỪ CHỐI để Điều phối viên gọi điện thông báo trước khi đóng hồ sơ."
             className="rounded-xl p-3 border border-amber-200"
           />
 
@@ -84,17 +83,6 @@ export default function IncidentDecisionModals({
               className="h-10 rounded-xl text-xs font-mono font-bold"
             />
           </div>
-
-          <div className="pt-1 flex justify-end">
-            <button
-              type="button"
-              onClick={onPreviewRejectionEmail}
-              className="h-8.5 px-3.5 rounded-xl bg-red-50 hover:bg-red-100 text-error font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer border border-red-200 transition-colors"
-            >
-              <span className="material-symbols-outlined text-[16px]">mail</span>
-              <span>Xem trước bản Email Từ chối sẽ gửi khách</span>
-            </button>
-          </div>
         </div>
       </Modal>
 
@@ -121,7 +109,7 @@ export default function IncidentDecisionModals({
             type="info"
             showIcon
             title={<b className="text-xs">Chuyển trạng thái xử lý chờ thông tin</b>}
-            description="Hệ thống sẽ giữ hồ sơ ở trạng thái Đang xử lý (IN_PROGRESS) và gửi thông báo cho Điều phối viên, Tài xế và Khách hàng yêu cầu nộp thêm tài liệu."
+            description="Hệ thống sẽ giữ hồ sơ ở trạng thái Đang xử lý và gửi thông báo cho Điều phối viên, Tài xế và Khách hàng yêu cầu nộp thêm tài liệu."
             className="rounded-xl p-3 border border-blue-200"
           />
 

@@ -2,15 +2,17 @@
 import React, { useState, useEffect } from 'react';
 import { Modal, Tag, message, Spin } from 'antd';
 import { managerApi } from '../../../api/managerApi';
+import { uploadApi, validateUploadFile } from '../../../api/uploadApi';
 import TripReplayModal from '../../../components/common/maps/TripReplayModal';
 import {
-  calculateAutoCompensation as calcCompensation,
+  getSuggestedCompensation,
   checkHasFrameworkContract,
   getEffectiveLiabilityCap,
   validateApprovalDecision,
   validateRejectionDecision,
   validateRequestMoreInfo,
   determineIncidentStatus,
+  parseSurveyReportField,
   buildApprovalPayload,
   buildRejectionPayload
 } from '../../../utils/incidentCompensationHelper';
@@ -18,7 +20,7 @@ import IncidentEvidenceSection from './IncidentEvidenceSection';
 import IncidentCompensationForm from './IncidentCompensationForm';
 import IncidentDecisionModals from './IncidentDecisionModals';
 import IncidentContractViewerModal from './IncidentContractViewerModal';
-import IncidentEmailPreviewModal from './IncidentEmailPreviewModal';
+import IncidentOrderDetailModal from './IncidentOrderDetailModal';
 
 export default function MajorIncidentDetailModal({
   open,
@@ -35,7 +37,8 @@ export default function MajorIncidentDetailModal({
   const [resolutionNote, setResolutionNote] = useState('');
   const [damagePercentage, setDamagePercentage] = useState(null);
   const [goodsHandlingMethod, setGoodsHandlingMethod] = useState(null);
-  const [surveyOrgReport, setSurveyOrgReport] = useState('');
+  const [surveyReportFileUrl, setSurveyReportFileUrl] = useState('');
+  const [uploadingSurveyReport, setUploadingSurveyReport] = useState(false);
   const [contractClauseRef, setContractClauseRef] = useState('');
   const [compensationAmount, setCompensationAmount] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -45,10 +48,8 @@ export default function MajorIncidentDetailModal({
   const [isRejectModalOpen, setIsRejectModalOpen] = useState(false);
   const [isRequestInfoModalOpen, setIsRequestInfoModalOpen] = useState(false);
   const [isContractViewerOpen, setIsContractViewerOpen] = useState(false);
+  const [isOrderDetailOpen, setIsOrderDetailOpen] = useState(false);
   const [contractViewerTab, setContractViewerTab] = useState('FRAMEWORK'); // 'FRAMEWORK' | 'ORDER_TRIP'
-  const [isEmailPreviewOpen, setIsEmailPreviewOpen] = useState(false);
-  const [emailPreviewType, setEmailPreviewType] = useState('APPROVAL'); // 'APPROVAL' | 'REJECTION'
-  const [sendingEmail, setSendingEmail] = useState(false);
 
   // Rejection modal inputs (Mục 15)
   const [rejectionReason, setRejectionReason] = useState('');
@@ -68,6 +69,11 @@ export default function MajorIncidentDetailModal({
         return;
       }
 
+      const hydrateSurveyFromRecord = (rec) => {
+        const parsed = parseSurveyReportField(rec?.survey_org_report || rec?.assessment_result || '');
+        setSurveyReportFileUrl(rec?.survey_report_file_url || parsed.surveyReportFileUrl || '');
+      };
+
       const initStatus = determineIncidentStatus(incident);
       if (!initStatus.isPending) {
         setFault(incident.fault || null);
@@ -79,7 +85,7 @@ export default function MajorIncidentDetailModal({
         );
         setGoodsHandlingMethod(incident.goods_handling_method || null);
         setContractClauseRef(incident.contract_clause_ref || '');
-        setSurveyOrgReport(incident.survey_org_report || incident.assessment_result || '');
+        hydrateSurveyFromRecord(incident);
         setRejectionReason(incident.rejection_reason || '');
         setRejectionClause(initStatus.isRejected ? (incident.contract_clause_ref || '') : '');
         const initAmt = incident.approved_compensation_amount ?? incident.proposed_compensation_amount;
@@ -89,13 +95,17 @@ export default function MajorIncidentDetailModal({
             : null
         );
       } else {
-        // Trạng thái chờ xét duyệt: Mở ra hoàn toàn trắng, không tự chọn sẵn bất kỳ giá trị nào
+        // Trạng thái chờ xét duyệt: Mở ra trắng; riêng NEED_INFO giữ lại thông tin giám định đã lưu nếu có
         setFault(null);
         setResolutionNote('');
         setDamagePercentage(null);
         setGoodsHandlingMethod(null);
         setContractClauseRef('');
-        setSurveyOrgReport('');
+        if (initStatus.isNeedInfo) {
+          hydrateSurveyFromRecord(incident);
+        } else {
+          setSurveyReportFileUrl('');
+        }
         setRejectionReason('');
         setRejectionClause('');
         setCompensationAmount(null);
@@ -121,7 +131,7 @@ export default function MajorIncidentDetailModal({
             );
             setGoodsHandlingMethod(data.goods_handling_method || null);
             setContractClauseRef(data.contract_clause_ref || '');
-            setSurveyOrgReport(data.survey_org_report || data.assessment_result || '');
+            hydrateSurveyFromRecord(data);
             setRejectionReason(data.rejection_reason || '');
             if (data.rejection_reason && data.contract_clause_ref) {
               setRejectionClause(data.contract_clause_ref);
@@ -138,13 +148,17 @@ export default function MajorIncidentDetailModal({
               setCompensationAmount(null);
             }
           } else {
-            // Khi đơn đang chờ duyệt: Đảm bảo xóa sạch 100% các ô nhập liệu
+            // Khi đơn đang chờ duyệt: Xóa các ô nhập liệu; riêng NEED_INFO khôi phục biên bản giám định đã lưu
             setFault(null);
             setResolutionNote('');
             setDamagePercentage(null);
             setGoodsHandlingMethod(null);
             setContractClauseRef('');
-            setSurveyOrgReport('');
+            if (dataStatus.isNeedInfo) {
+              hydrateSurveyFromRecord(data);
+            } else {
+              setSurveyReportFileUrl('');
+            }
             setRejectionReason('');
             setRejectionClause('');
             setCompensationAmount(null);
@@ -168,8 +182,9 @@ export default function MajorIncidentDetailModal({
   if (!open || !incident) return null;
 
   const currentData = detail || incident;
-  const { isPending, isApproved, isPaid, isRejected, isDone, badge } = determineIncidentStatus(currentData);
+  const { isPending, isNeedInfo, isApproved, isPaid, isRejected, isDone, badge } = determineIncidentStatus(currentData);
   const isFormLocked = !isPending || isReadOnly;
+  const needInfoNote = isNeedInfo ? (currentData.claim_review_comment || currentData.resolution_note || null) : null;
 
   const claimCode = currentData.claim_code || currentData.compensation_claim?.claim_code || null;
   const orderCode = currentData.order_code || currentData.order?.order_code || 'Chưa gắn đơn';
@@ -178,6 +193,7 @@ export default function MajorIncidentDetailModal({
   const customerName = currentData.order?.customer?.company_name || currentData.customer_name || 'Chưa cập nhật';
   const contactPerson = currentData.order?.contact_person || currentData.receiver_name || currentData.order?.receiver_name || 'Chưa cập nhật';
   const contactPhone = currentData.order?.contact_phone || currentData.order?.customer?.phone || 'Chưa có';
+  const receiverPhone = currentData.order?.receiver_phone || contactPhone;
   const customerEmailDisplay =
     currentData.customer_email ||
     currentData.order?.customer?.email ||
@@ -189,13 +205,27 @@ export default function MajorIncidentDetailModal({
     (currentData.order?.pickup_address && currentData.order?.delivery_address
       ? `${currentData.order.pickup_address} → ${currentData.order.delivery_address}`
       : 'Chưa cập nhật');
-  const firstCargo = Array.isArray(currentData.order?.order_cargos) ? currentData.order.order_cargos[0] : null;
+  const cargosList = Array.isArray(currentData.order?.order_cargos)
+    ? currentData.order.order_cargos.filter(Boolean)
+    : [];
   const cargoDescription =
     currentData.order?.cargo_description ||
-    (firstCargo?.cargo_name
-      ? `${firstCargo.cargo_name}${firstCargo.quantity ? ` - ${firstCargo.quantity} ${firstCargo.unit || 'kiện'}` : ''}${firstCargo.actual_weight_kg ? ` - ${firstCargo.actual_weight_kg} kg` : ''}`
+    (cargosList.length > 0
+      ? cargosList
+          .map(
+            (c) =>
+              `${c.cargo_name || 'Hàng hóa'}${c.quantity ? ` - ${c.quantity} ${c.unit || 'kiện'}` : ''}${c.actual_weight_kg ? ` - ${c.actual_weight_kg} kg` : ''}`
+          )
+          .join('; ')
       : 'Chưa có thông tin hàng hóa');
-  const rawDeclaredVal = currentData.order?.declared_value ?? currentData.declared_value ?? null;
+  const cargosDeclaredValues = cargosList
+    .map((c) => c.declared_value)
+    .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+    .map(Number);
+  const rawDeclaredVal =
+    currentData.order?.declared_value ??
+    currentData.declared_value ??
+    (cargosDeclaredValues.length > 0 ? cargosDeclaredValues.reduce((sum, v) => sum + v, 0) : null);
   const declaredValue = rawDeclaredVal !== null && rawDeclaredVal !== undefined ? Number(rawDeclaredVal) : null;
   const rawAgreedPrice = currentData.order?.agreed_price ?? currentData.agreed_price ?? null;
   const agreedPrice = rawAgreedPrice !== null && rawAgreedPrice !== undefined ? Number(rawAgreedPrice) : null;
@@ -229,33 +259,72 @@ export default function MajorIncidentDetailModal({
   // Thông tin sự cố phát sinh (Mục 5 & 6)
   const incidentCode = currentData.code || (currentData.id ? `INC-${String(currentData.id).padStart(3, '0')}` : '—');
   const incidentTitle = currentData.type_display || currentData.type || 'Sự cố vận chuyển';
-  const incidentSource = currentData.source_display || (currentData.driver_name ? 'Tài xế báo cáo' : 'Hệ thống');
+  const incidentSourceType =
+    currentData.source_type ||
+    (currentData.claim_source === 'CUSTOMER_CLAIM' ||
+    String(currentData.escalation_reason || '').toLowerCase().includes('khách hàng') ||
+    String(currentData.description || '').toLowerCase().includes('khiếu nại từ khách')
+      ? 'CUSTOMER_CLAIM'
+      : 'DISPATCHER_ESCALATED');
+  const incidentSource =
+    currentData.source_display ||
+    (incidentSourceType === 'CUSTOMER_CLAIM'
+      ? 'Khách hàng khiếu nại'
+      : 'Điều phối viên chuyển lên');
   const incidentTime = currentData.reported_time ? new Date(currentData.reported_time).toLocaleString('vi-VN') : 'Chưa ghi nhận';
   const incidentLocation = currentData.incident_location || 'Chưa có thông tin vị trí';
   const hasCoordinates = currentData.incident_lat != null && currentData.incident_lng != null;
-  const incidentDescription = currentData.description || 'Chưa có mô tả chi tiết.';
-  const tripEventsTimeline = currentData.trip_events_timeline || 'Chưa ghi nhận sự kiện chuyến xe.';
+  // Hồ sơ khách gửi: hiện đầy đủ nội dung khách khai kèm các lần "[Bổ sung ...]"
+  const incidentDescription =
+    (currentData.claim_source === 'CUSTOMER_CLAIM' && currentData.claim_reason) ||
+    currentData.description ||
+    'Chưa có mô tả chi tiết.';
 
-  // 4 Khung hình ảnh minh chứng (Mục 9 — chỉ dùng ảnh thật từ DB, không fallback ảnh mẫu)
-  const pickupPhoto = currentData.pickup_photos?.[0] || null;
-  const sealPhoto = currentData.seal_photos?.[0] || null;
-  const podPhoto = currentData.delivery_photos?.[0] || null;
-  const incidentPhotosList =
-    Array.isArray(currentData.incident_photos) && currentData.incident_photos.length > 0
-      ? currentData.incident_photos
-      : Array.isArray(currentData.photos) && currentData.photos.length > 0
-        ? currentData.photos
+  // Toàn bộ hình ảnh minh chứng do khách hàng và/hoặc tài xế gửi lên để yêu cầu bồi thường
+  const compensationEvidencePhotos = (() => {
+    if (Array.isArray(currentData.compensation_evidence_photos) && currentData.compensation_evidence_photos.length > 0) {
+      return currentData.compensation_evidence_photos.filter((item) => item?.url);
+    }
+    const items = [];
+    const seen = new Set();
+    const pushUrl = (url, source, sourceLabel) => {
+      const clean = String(url || '').trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      items.push({ url: clean, source, source_label: sourceLabel });
+    };
+    const rawClaimPhotos = Array.isArray(currentData.claim_evidence_photos)
+      ? currentData.claim_evidence_photos
+      : Array.isArray(currentData.compensation_claim?.evidence_photos)
+        ? currentData.compensation_claim.evidence_photos
         : [];
-  const incidentPhoto = incidentPhotosList[0] || null;
+    rawClaimPhotos.forEach((u) => pushUrl(u, 'CUSTOMER', 'Khách hàng gửi'));
 
-  // Tính toán bồi thường theo hợp đồng (Mục 11 & Mục 13)
-  const calculateAutoCompensation = (pct, method) => {
-    return calcCompensation({
-      declaredValue: declaredValue || 0,
+    const rawDriverIncidentPhotos =
+      Array.isArray(currentData.incident_photos) && currentData.incident_photos.length > 0
+        ? currentData.incident_photos
+        : Array.isArray(currentData.photos) && currentData.photos.length > 0
+          ? currentData.photos
+          : [];
+    rawDriverIncidentPhotos.forEach((u) => pushUrl(u, 'DRIVER', 'Tài xế báo cáo'));
+    return items;
+  })();
+
+  // Mức hệ thống gợi ý theo hợp đồng (Mục 11 & Mục 13) — cùng công thức với BE (decideClaim kiểm tra lại)
+  const suggestFor = (pct, method) =>
+    getSuggestedCompensation({
+      declaredValue,
       damagePercentage: pct,
-      handlingMethod: method,
+      handlingMethod: method || 'CUSTOMER_RETAIN',
       liabilityCap: effectiveLiabilityCap
     });
+  const suggestedAmount = suggestFor(damagePercentage, goodsHandlingMethod);
+
+  // Mỗi khi % hỏng / hướng xử lý đổi, điền lại số tiền duyệt bằng mức gợi ý (người duyệt vẫn sửa được kèm lý do)
+  const applySuggestion = (pct, method) => {
+    if (fault === 'CUSTOMER') return;
+    const next = suggestFor(pct, method);
+    if (next !== null) setCompensationAmount(next);
   };
 
   const handlePercentageChange = (val) => {
@@ -265,40 +334,43 @@ export default function MajorIncidentDetailModal({
     }
     const num = Number(val);
     setDamagePercentage(num);
-    if (fault !== 'CUSTOMER' && declaredValue !== null && declaredValue > 0) {
-      setCompensationAmount(
-        calculateAutoCompensation(num, goodsHandlingMethod || 'CUSTOMER_RETAIN')
-      );
-    }
+    applySuggestion(num, goodsHandlingMethod);
   };
 
   const handleHandlingMethodChange = (method) => {
     setGoodsHandlingMethod(method);
-    if (
-      fault !== 'CUSTOMER' &&
-      declaredValue !== null &&
-      declaredValue > 0 &&
-      damagePercentage !== null &&
-      damagePercentage !== undefined
-    ) {
-      setCompensationAmount(calculateAutoCompensation(damagePercentage, method));
-    }
+    applySuggestion(damagePercentage, method);
   };
 
   const handleFaultChange = (val) => {
     setFault(val);
     if (val === 'CUSTOMER') {
       setCompensationAmount(0);
-    } else if (
-      val === 'COMPANY' &&
-      (!compensationAmount || compensationAmount === 0) &&
-      declaredValue !== null &&
-      declaredValue > 0 &&
-      damagePercentage > 0
-    ) {
-      setCompensationAmount(
-        calculateAutoCompensation(damagePercentage, goodsHandlingMethod || 'CUSTOMER_RETAIN')
-      );
+    } else if (val === 'COMPANY' && (!compensationAmount || compensationAmount === 0)) {
+      const next = suggestFor(damagePercentage, goodsHandlingMethod);
+      if (next) setCompensationAmount(next);
+    }
+  };
+
+  const handleUploadSurveyReportFile = async (file) => {
+    const invalidReason = validateUploadFile(file);
+    if (invalidReason) {
+      message.error(invalidReason);
+      return;
+    }
+    try {
+      setUploadingSurveyReport(true);
+      const uploaded = await uploadApi.uploadFileDirect(file, 'nexlog/incidents/survey-reports');
+      if (!uploaded?.url) {
+        throw new Error('Không nhận được đường dẫn tệp sau khi tải lên.');
+      }
+      setSurveyReportFileUrl(uploaded.url);
+      message.success('Đã tải lên tệp Biên bản giám định thành công!');
+    } catch (error) {
+      console.error('Lỗi tải tệp biên bản giám định:', error);
+      message.error(error?.message || 'Không thể tải tệp Biên bản giám định lên máy chủ.');
+    } finally {
+      setUploadingSurveyReport(false);
     }
   };
 
@@ -307,6 +379,7 @@ export default function MajorIncidentDetailModal({
     const validation = validateApprovalDecision({
       fault,
       damagePercentage,
+      surveyReportFileUrl,
       goodsHandlingMethod,
       resolutionNote,
       compensationAmount
@@ -316,7 +389,7 @@ export default function MajorIncidentDetailModal({
       return;
     }
     if (Number(compensationAmount) > effectiveLiabilityCap && !String(resolutionNote || '').trim()) {
-      message.warning(`Số tiền duyệt vượt hạn mức trách nhiệm (${effectiveLiabilityCap.toLocaleString('vi-VN')} đ)! Bắt buộc nhập nhận xét ngoại lệ (MSG56).`);
+      message.warning(`Số tiền duyệt vượt hạn mức trách nhiệm (${effectiveLiabilityCap.toLocaleString('vi-VN')} đ)! Bắt buộc nhập nhận xét ngoại lệ.`);
       return;
     }
 
@@ -329,7 +402,7 @@ export default function MajorIncidentDetailModal({
         damagePercentage,
         goodsHandlingMethod,
         contractClauseRef,
-        surveyOrgReport,
+        surveyReportFileUrl,
         resolutionNote
       });
 
@@ -348,32 +421,6 @@ export default function MajorIncidentDetailModal({
     }
   };
 
-  // Xác định lỗi & Đóng sự cố không phát sinh bồi thường (UI-38 / BUG-UI-06)
-  const handleResolveWithoutCompensation = async () => {
-    if (!fault) {
-      message.warning('Vui lòng chọn bên chịu trách nhiệm lỗi trước khi đóng sự cố!');
-      return;
-    }
-
-    try {
-      setSubmitting(true);
-      const incId = currentData.id || currentData.raw_id;
-      const res = await managerApi.resolveIncident(incId, {
-        fault,
-        compensation_amount: 0,
-        resolution_note: resolutionNote.trim() || 'Quản lý đã xác định bên có lỗi và đóng sự cố (không phát sinh bồi thường).'
-      });
-      message.success(res?.message || 'Đã xác định lỗi và đóng hồ sơ sự cố (không bồi thường)!');
-      onSuccess?.();
-      onClose();
-    } catch (error) {
-      console.error('Lỗi đóng sự cố không bồi thường:', error);
-      message.error(error.message || 'Lỗi khi đóng sự cố');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   // Nút 16: Yêu cầu bổ sung hồ sơ
   const handleConfirmRequestMoreInfo = async () => {
     const validation = validateRequestMoreInfo({ requestInfoNote });
@@ -387,6 +434,7 @@ export default function MajorIncidentDetailModal({
       const incId = currentData.id || currentData.raw_id;
       const payload = {
         action: 'REQUEST_MORE_INFO',
+        ...(surveyReportFileUrl.trim() ? { survey_report_file_url: surveyReportFileUrl.trim() } : {}),
         resolution_note: `Yêu cầu bổ sung hồ sơ: ${requestInfoNote.trim()}`
       };
 
@@ -417,11 +465,12 @@ export default function MajorIncidentDetailModal({
       const payload = buildRejectionPayload({
         rejectionReason,
         rejectionClause,
-        contactHotline
+        contactHotline,
+        surveyReportFileUrl
       });
 
       const res = await managerApi.decideIncidentCompensation(incId, payload);
-      message.success(res?.message || 'Đã từ chối bồi thường — Chờ Điều phối viên gọi điện thông báo khách hàng.');
+      message.success(res?.message || 'Đã từ chối bồi thường và đóng hồ sơ.');
       setIsRejectModalOpen(false);
       onSuccess?.();
       onClose();
@@ -430,45 +479,6 @@ export default function MajorIncidentDetailModal({
       message.error(error.message || 'Lỗi khi từ chối bồi thường');
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  // Gửi trực tiếp hoặc gửi lại Email thông báo tới Khách hàng
-  const handleSendEmailToCustomer = async () => {
-    if (!customerEmailDisplay) {
-      message.warning('Đơn hàng chưa có email khách hàng để gửi thông báo.');
-      return;
-    }
-    try {
-      setSendingEmail(true);
-      const incId = currentData.id || currentData.raw_id;
-      const res = await managerApi.sendIncidentEmail(incId, {
-        email_type: emailPreviewType,
-        approved_amount: compensationAmount,
-        damage_percentage: damagePercentage,
-        goods_handling_method: goodsHandlingMethod,
-        contract_clause_ref: emailPreviewType === 'REJECTION' ? rejectionClause : contractClauseRef,
-        survey_org_report: surveyOrgReport,
-        resolution_note: resolutionNote,
-        rejection_reason: rejectionReason || currentData.rejection_reason || resolutionNote,
-        contact_hotline: contactHotline
-      });
-      message.success(res?.message || `Đã gửi email thông báo tới ${customerEmailDisplay} thành công!`);
-      if (res?.email_result?.sent) {
-        setDetail((prev) => ({
-          ...(prev || currentData),
-          email_sent: true,
-          customer_email: res.email_result.customer_email || customerEmailDisplay,
-          email_sent_at: res.email_result.email_sent_at || new Date().toISOString(),
-          email_type: res.email_result.email_type || emailPreviewType
-        }));
-      }
-      onSuccess?.();
-    } catch (error) {
-      console.error('Lỗi gửi email cho khách hàng:', error);
-      message.error(error.message || 'Không thể gửi email tới khách hàng');
-    } finally {
-      setSendingEmail(false);
     }
   };
 
@@ -519,6 +529,7 @@ export default function MajorIncidentDetailModal({
               orderStatus={orderStatus}
               customerName={customerName}
               receiverName={receiverName}
+              receiverPhone={receiverPhone}
               contactPhone={contactPhone}
               routeDisplay={routeDisplay}
               agreedPrice={agreedPrice}
@@ -533,6 +544,7 @@ export default function MajorIncidentDetailModal({
               requestedClaimAmount={requestedClaimAmount}
               claimCode={claimCode}
               incidentSource={incidentSource}
+              sourceType={incidentSourceType}
               escalatedTimeDisplay={escalatedTimeDisplay}
               escalationReasonDisplay={escalationReasonDisplay}
               incidentCode={incidentCode}
@@ -540,21 +552,19 @@ export default function MajorIncidentDetailModal({
               incidentTime={incidentTime}
               incidentLocation={incidentLocation}
               incidentDescription={incidentDescription}
-              tripEventsTimeline={tripEventsTimeline}
-              pickupPhoto={pickupPhoto}
-              sealPhoto={sealPhoto}
-              podPhoto={podPhoto}
-              incidentPhoto={incidentPhoto}
-              incidentPhotosList={incidentPhotosList}
+              compensationEvidencePhotos={compensationEvidencePhotos}
               cargoAffected={currentData.cargo_affected}
               hasCoordinates={hasCoordinates}
               onOpenContractViewer={() => setIsContractViewerOpen(true)}
+              onOpenOrderDetail={() => setIsOrderDetailOpen(true)}
               onOpenLocationMap={() => setIsLocationMapOpen(true)}
             />
 
             <IncidentCompensationForm
               currentData={currentData}
               isPending={isPending}
+              isNeedInfo={isNeedInfo}
+              needInfoNote={needInfoNote}
               isApproved={isApproved}
               isPaid={isPaid}
               isRejected={isRejected}
@@ -564,8 +574,10 @@ export default function MajorIncidentDetailModal({
               submitting={submitting}
               damagePercentage={damagePercentage}
               fault={fault}
-              surveyOrgReport={surveyOrgReport}
-              setSurveyOrgReport={setSurveyOrgReport}
+              surveyReportFileUrl={surveyReportFileUrl}
+              setSurveyReportFileUrl={setSurveyReportFileUrl}
+              uploadingSurveyReport={uploadingSurveyReport}
+              onUploadSurveyReportFile={handleUploadSurveyReportFile}
               goodsHandlingMethod={goodsHandlingMethod}
               contractClauseRef={contractClauseRef}
               setContractClauseRef={setContractClauseRef}
@@ -576,18 +588,15 @@ export default function MajorIncidentDetailModal({
               hasFrameworkContract={hasFrameworkContract}
               effectiveLiabilityCap={effectiveLiabilityCap}
               declaredValue={declaredValue}
+              requestedClaimAmount={requestedClaimAmount}
+              suggestedAmount={suggestedAmount}
               customerEmailDisplay={customerEmailDisplay}
               handlePercentageChange={handlePercentageChange}
               handleFaultChange={handleFaultChange}
               handleHandlingMethodChange={handleHandlingMethodChange}
               handleApproveCompensation={handleApproveCompensation}
-              handleResolveWithoutCompensation={handleResolveWithoutCompensation}
               onOpenRejectModal={() => setIsRejectModalOpen(true)}
               onOpenRequestInfoModal={() => setIsRequestInfoModalOpen(true)}
-              onOpenEmailPreview={(type) => {
-                setEmailPreviewType(type);
-                setIsEmailPreviewOpen(true);
-              }}
             />
           </div>
         )}
@@ -625,10 +634,6 @@ export default function MajorIncidentDetailModal({
         setRejectionReason={setRejectionReason}
         contactHotline={contactHotline}
         setContactHotline={setContactHotline}
-        onPreviewRejectionEmail={() => {
-          setEmailPreviewType('REJECTION');
-          setIsEmailPreviewOpen(true);
-        }}
         isRequestInfoModalOpen={isRequestInfoModalOpen}
         setIsRequestInfoModalOpen={setIsRequestInfoModalOpen}
         handleConfirmRequestMoreInfo={handleConfirmRequestMoreInfo}
@@ -661,36 +666,13 @@ export default function MajorIncidentDetailModal({
         currentData={currentData}
       />
 
-      {/* MODAL XEM TRƯỚC THIẾT KẾ EMAIL GỬI KHÁCH HÀNG */}
-      <IncidentEmailPreviewModal
-        open={isEmailPreviewOpen}
-        onClose={() => setIsEmailPreviewOpen(false)}
-        emailPreviewType={emailPreviewType}
-        setEmailPreviewType={setEmailPreviewType}
-        isReadOnly={isReadOnly}
-        sendingEmail={sendingEmail}
-        onSendEmail={handleSendEmailToCustomer}
+      {/* MODAL CHI TIẾT ĐƠN HÀNG, HÀNH TRÌNH, SỰ CỐ VÀ TOÀN BỘ ẢNH TÀI XẾ */}
+      <IncidentOrderDetailModal
+        open={isOrderDetailOpen}
+        onClose={() => setIsOrderDetailOpen(false)}
         currentData={currentData}
-        customerEmailDisplay={customerEmailDisplay}
-        compensationAmount={compensationAmount}
-        incidentCode={incidentCode}
-        orderCode={orderCode}
-        customerName={customerName}
-        contactPerson={contactPerson}
-        goodsHandlingMethod={goodsHandlingMethod}
-        contractClauseRef={contractClauseRef}
-        claimCode={claimCode}
-        tripCode={tripCode}
-        incidentTitle={incidentTitle}
-        cargoDescription={cargoDescription}
-        declaredValue={declaredValue}
-        damagePercentage={damagePercentage}
-        surveyOrgReport={surveyOrgReport}
-        resolutionNote={resolutionNote}
-        contactHotline={contactHotline}
-        rejectionClause={rejectionClause}
-        rejectionReason={rejectionReason}
       />
+
     </>
   );
 }

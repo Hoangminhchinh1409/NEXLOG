@@ -1,10 +1,12 @@
 "use client";
-import React from 'react';
-import { Input, Select, InputNumber, Space, Alert } from 'antd';
+import React, { useRef } from 'react';
+import { Input, Select, InputNumber, Space, Alert, Spin } from 'antd';
 
 export default function IncidentCompensationForm({
   currentData,
   isPending,
+  isNeedInfo = false,
+  needInfoNote = null,
   isApproved = false,
   isPaid = false,
   isRejected,
@@ -14,8 +16,10 @@ export default function IncidentCompensationForm({
   submitting,
   damagePercentage,
   fault,
-  surveyOrgReport,
-  setSurveyOrgReport,
+  surveyReportFileUrl,
+  setSurveyReportFileUrl,
+  uploadingSurveyReport = false,
+  onUploadSurveyReportFile,
   goodsHandlingMethod,
   contractClauseRef,
   setContractClauseRef,
@@ -26,19 +30,40 @@ export default function IncidentCompensationForm({
   hasFrameworkContract,
   effectiveLiabilityCap,
   declaredValue,
+  requestedClaimAmount = 0,
+  suggestedAmount = null,
   customerEmailDisplay,
   handlePercentageChange,
   handleFaultChange,
   handleHandlingMethodChange,
   handleApproveCompensation,
-  handleResolveWithoutCompensation,
   onOpenRejectModal,
-  onOpenRequestInfoModal,
-  onOpenEmailPreview
+  onOpenRequestInfoModal
 }) {
   const isFormLocked = isFormLockedProp !== undefined ? isFormLockedProp : (!isPending || isReadOnly);
+  const surveyFileInputRef = useRef(null);
+  const resolvedSurveyFileUrl = currentData?.survey_report_file_url || surveyReportFileUrl || '';
+  const formatVnd = (v) => `${Number(v || 0).toLocaleString('vi-VN')} đ`;
+  const hasApprovedAmount = compensationAmount !== null && compensationAmount !== undefined && compensationAmount !== '';
+  const deviationFromSuggested =
+    suggestedAmount !== null && hasApprovedAmount ? Number(compensationAmount) - suggestedAmount : 0;
   return (
     <>
+      {/* THÔNG BÁO KHI HỒ SƠ ĐANG CHỜ BỔ SUNG THÔNG TIN / CHỨNG TỪ (NEED_INFO) */}
+      {isPending && isNeedInfo && needInfoNote && (
+        <Alert
+          type="warning"
+          showIcon
+          title={<b className="text-xs">Hồ sơ đang ở trạng thái Chờ bổ sung chứng từ / minh chứng</b>}
+          description={
+            <p className="text-xs mt-0.5 text-amber-950 leading-relaxed m-0">
+              <b>Nội dung đã yêu cầu bổ sung:</b> {needInfoNote}
+            </p>
+          }
+          className="rounded-2xl p-3 border border-amber-300"
+        />
+      )}
+
       {/* MỤC 10: KẾT QUẢ GIÁM ĐỊNH (GIÁM ĐỊNH THỰC HIỆN NGOÀI HỆ THỐNG) */}
       <div className="p-4 bg-surface-container-low rounded-2xl border border-surface-container space-y-3 shadow-2xs">
         <div className="pb-1 border-b border-surface-container/60">
@@ -120,23 +145,87 @@ export default function IncidentCompensationForm({
             )}
           </div>
 
-          {/* Cột 3: Đơn vị giám định / Số biên bản */}
+          {/* Cột 3: Tệp / Ảnh biên bản giám định */}
           <div className="space-y-1.5">
             <label className="block font-bold text-primary text-xs">
-              Đơn vị giám định / số biên bản:
+              Tệp / Ảnh biên bản giám định * :
             </label>
-            <Input
-              value={surveyOrgReport}
-              onChange={(e) => setSurveyOrgReport(e.target.value)}
-              disabled={isFormLocked}
-              placeholder="VD: Giám định ABC - BB-2026-118"
-              className="h-9 rounded-xl text-xs font-medium"
+            <input
+              ref={surveyFileInputRef}
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file && onUploadSurveyReportFile) {
+                  onUploadSurveyReportFile(file);
+                }
+              }}
             />
+
+            {resolvedSurveyFileUrl ? (
+              <div className="h-9 px-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs">
+                <a
+                  href={resolvedSurveyFileUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-emerald-800 font-bold hover:underline truncate"
+                >
+                  <span className="material-symbols-outlined text-[16px] shrink-0">description</span>
+                  <span className="truncate">Xem biên bản giám định</span>
+                </a>
+                {!isFormLocked && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={uploadingSurveyReport}
+                      onClick={() => surveyFileInputRef.current?.click()}
+                      className="text-[11px] text-secondary font-bold hover:underline cursor-pointer px-1"
+                    >
+                      Đổi tệp
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploadingSurveyReport}
+                      onClick={() => setSurveyReportFileUrl('')}
+                      className="text-error hover:text-red-700 cursor-pointer inline-flex items-center"
+                      title="Gỡ tệp biên bản"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">close</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : !isFormLocked ? (
+              <button
+                type="button"
+                disabled={uploadingSurveyReport}
+                onClick={() => surveyFileInputRef.current?.click()}
+                className="w-full h-9 px-3 rounded-xl border border-dashed border-secondary/60 bg-surface-container-lowest hover:bg-secondary/5 text-secondary font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+              >
+                {uploadingSurveyReport ? (
+                  <>
+                    <Spin size="small" />
+                    <span>Đang tải tệp lên...</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="material-symbols-outlined text-[16px]">upload_file</span>
+                    <span>Tải lên biên bản (PDF / Ảnh)</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <div className="h-9 px-3 rounded-xl bg-surface-container-lowest border border-surface-container flex items-center text-xs text-outline italic">
+                Chưa đính kèm tệp biên bản
+              </div>
+            )}
           </div>
         </div>
 
         <p className="text-[11px] text-on-surface-variant italic pt-0.5">
-          * Nhập từ biên bản giám định của ALS hoặc bên thứ ba. Bắt buộc có trước khi duyệt.
+          * Tải lên biên bản giám định (PDF, JPG, PNG, Word tối đa 10 MB). Bắt buộc đính kèm trước khi chốt bồi thường.
         </p>
       </div>
 
@@ -145,22 +234,35 @@ export default function IncidentCompensationForm({
         <span className="font-bold text-amber-950 uppercase text-xs tracking-wider block">
           Hạn mức và cách tính theo hợp đồng
         </span>
-        <div className="space-y-1 text-xs text-amber-950 leading-relaxed">
-          <div>
-            Hạn mức bồi thường áp dụng ({hasFrameworkContract ? 'Hợp đồng khung đối tác' : 'Khách vãng lai - NĐ 163/2017/NĐ-CP'}): <b className="font-mono font-bold">{effectiveLiabilityCap.toLocaleString('vi-VN')} đ</b>
+        {/* 3 con số đặt cạnh nhau: khách yêu cầu / hệ thống gợi ý / hạn mức */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-amber-950">
+          <div className="p-2.5 bg-white/70 rounded-xl border border-amber-200 space-y-0.5">
+            <span className="text-[11px] block">Khách yêu cầu</span>
+            <b className="font-mono text-sm block">
+              {Number(requestedClaimAmount) > 0 ? formatVnd(requestedClaimAmount) : 'Chưa ghi nhận số tiền'}
+            </b>
           </div>
-          <div>
-            {declaredValue !== null && declaredValue !== undefined ? (
-              damagePercentage !== null && damagePercentage !== undefined ? (
-                <>
-                  Giá trị khai báo {Number(declaredValue).toLocaleString('vi-VN')} đ × {Number(damagePercentage)}% hỏng = <b className="font-mono font-bold text-error">{(Number(declaredValue) * (Number(damagePercentage) / 100)).toLocaleString('vi-VN')} đ</b>, {Number(compensationAmount || 0) <= effectiveLiabilityCap ? 'trong hạn mức.' : <span className="text-error font-bold">⚠ VƯỢT HẠN MỨC TRÁCH NHIỆM!</span>}
-                </>
-              ) : (
-                <span>Giá trị khai báo hàng hóa: <b className="font-mono font-bold">{Number(declaredValue).toLocaleString('vi-VN')} đ</b> (Vui lòng chọn tỷ lệ hàng hỏng bên dưới để hệ thống tính mức đề xuất).</span>
-              )
-            ) : (
-              <span>Giá trị khai báo hàng hóa: <b>Chưa khai báo</b>.</span>
-            )}
+          <div className="p-2.5 bg-white/70 rounded-xl border border-amber-200 space-y-0.5">
+            <span className="text-[11px] block">Hệ thống gợi ý</span>
+            <b className="font-mono text-sm block text-secondary">
+              {suggestedAmount !== null ? formatVnd(suggestedAmount) : '—'}
+            </b>
+            <span className="text-[11px] block leading-snug">
+              {declaredValue === null || declaredValue === undefined || Number(declaredValue) <= 0
+                ? 'Đơn chưa khai báo giá trị hàng, không tính được mức gợi ý.'
+                : suggestedAmount === null
+                  ? `Giá trị khai báo ${formatVnd(declaredValue)} — chọn % hư hỏng để tính.`
+                  : goodsHandlingMethod === 'COMPANY_RECOVERY'
+                    ? `100% giá trị khai báo ${formatVnd(declaredValue)}, áp trần.`
+                    : `${formatVnd(declaredValue)} × ${Number(damagePercentage)}%, làm tròn 100.000 đ, áp trần.`}
+            </span>
+          </div>
+          <div className="p-2.5 bg-white/70 rounded-xl border border-amber-200 space-y-0.5">
+            <span className="text-[11px] block">Hạn mức áp dụng</span>
+            <b className="font-mono text-sm block">{formatVnd(effectiveLiabilityCap)}</b>
+            <span className="text-[11px] block leading-snug">
+              {hasFrameworkContract ? 'Theo hợp đồng khung' : 'Khách vãng lai (mặc định)'}
+            </span>
           </div>
         </div>
       </div>
@@ -237,9 +339,19 @@ export default function IncidentCompensationForm({
               </Space.Compact>
             </div>
             <span className="text-[11px] text-on-surface-variant italic">
-              Mặc định theo hợp đồng, người duyệt có thể sửa kèm nhận xét.
+              Mặc định bằng mức hệ thống gợi ý, người duyệt có thể sửa kèm lý do.
             </span>
           </div>
+          {!isFormLocked && deviationFromSuggested !== 0 && (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug w-full sm:w-[420px]">
+              {deviationFromSuggested > 0 ? 'Cao hơn' : 'Thấp hơn'} mức gợi ý {formatVnd(Math.abs(deviationFromSuggested))} — ghi rõ lý do điều chỉnh trong ô Nhận xét.
+            </p>
+          )}
+          {!isFormLocked && hasApprovedAmount && Number(compensationAmount) > effectiveLiabilityCap && (
+            <p className="text-[11px] text-error bg-red-50 border border-red-200 rounded-lg px-2 py-1 leading-snug font-bold w-full sm:w-[420px]">
+              ⚠ Vượt hạn mức trách nhiệm {formatVnd(effectiveLiabilityCap)} — cần lý do ngoại lệ.
+            </p>
+          )}
         </div>
 
         {/* Mục 14: Nhận xét của người duyệt */}
@@ -263,7 +375,7 @@ export default function IncidentCompensationForm({
           * Vui lòng kiểm tra kỹ kết quả giám định và căn cứ hợp đồng trước khi ban hành quyết định.
         </div>
 
-        {/* CỤM NÚT HÀNH ĐỘNG (MỤC 15, 16, 17 + Đóng không bồi thường UI-38) */}
+        {/* CỤM NÚT HÀNH ĐỘNG (MỤC 15, 16, 17) */}
         {isPending && !isReadOnly ? (
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-surface-container/60">
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -277,32 +389,9 @@ export default function IncidentCompensationForm({
                 <span className="material-symbols-outlined text-[18px]">cancel</span>
                 <span>Từ chối bồi thường</span>
               </button>
-
-              {/* Nút UI-38 / BUG-UI-06: Xác định lỗi & Đóng không bồi thường */}
-              {handleResolveWithoutCompensation && (
-                <button
-                  type="button"
-                  onClick={handleResolveWithoutCompensation}
-                  disabled={submitting}
-                  className="w-full sm:w-auto h-10 px-4 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold cursor-pointer transition-all border border-emerald-300 inline-flex items-center justify-center gap-1.5 text-xs shadow-2xs"
-                >
-                  <span className="material-symbols-outlined text-[18px]">verified</span>
-                  <span>Xác định lỗi &amp; Đóng (Không bồi thường)</span>
-                </button>
-              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
-              {/* Nút Xem mẫu Email gửi khách */}
-              <button
-                type="button"
-                onClick={() => onOpenEmailPreview('APPROVAL')}
-                className="w-full sm:w-auto h-10 px-4 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 font-bold cursor-pointer transition-all border border-teal-200 inline-flex items-center justify-center gap-1.5 text-xs shadow-2xs"
-              >
-                <span className="material-symbols-outlined text-[18px]">mail</span>
-                <span>Xem mẫu Email gửi khách</span>
-              </button>
-
               {/* Nút 16: Yêu cầu bổ sung hồ sơ */}
               <button
                 type="button"
@@ -314,7 +403,7 @@ export default function IncidentCompensationForm({
                 <span>Yêu cầu bổ sung hồ sơ</span>
               </button>
 
-              {/* Nút 17: Chốt bồi thường, gửi email khách xác nhận */}
+              {/* Nút 17: Chốt bồi thường */}
               <button
                 type="button"
                 onClick={handleApproveCompensation}
@@ -322,7 +411,7 @@ export default function IncidentCompensationForm({
                 className="w-full sm:w-auto h-10 px-6 rounded-xl bg-secondary hover:bg-blue-700 text-white font-bold cursor-pointer transition-all shadow-xs inline-flex items-center justify-center gap-1.5 text-xs hover:scale-102"
               >
                 <span className="material-symbols-outlined text-[18px]">task_alt</span>
-                <span>{submitting ? 'Đang lưu & gửi email...' : 'Chốt bồi thường & Gửi email'}</span>
+                <span>{submitting ? 'Đang lưu...' : 'Chốt bồi thường'}</span>
               </button>
             </div>
           </div>
@@ -346,15 +435,6 @@ export default function IncidentCompensationForm({
                         : '✔ Sự cố đã xử lý hoàn tất (không phát sinh chi trả) · Hồ sơ đã khóa'}
               </span>
             </div>
-
-            <button
-              type="button"
-              onClick={() => onOpenEmailPreview(isRejected ? 'REJECTION' : 'APPROVAL')}
-              className="h-8 px-3 rounded-lg bg-surface-container hover:bg-surface-container-high text-primary font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer border border-surface-container-highest shrink-0"
-            >
-              <span className="material-symbols-outlined text-[15px]">mark_email_read</span>
-              <span>Xem Email đã gửi khách hàng</span>
-            </button>
           </div>
         )}
       </div>
@@ -373,7 +453,7 @@ export default function IncidentCompensationForm({
                   ? 'Đã chi trả bồi thường (Chờ khách xác nhận)'
                   : isApproved
                     ? 'Đã duyệt bồi thường (Chờ gọi khách & chi trả)'
-                    : 'Quyết định Chốt Bồi thường & Hoàn tất (DONE)'}
+                    : 'Quyết định Chốt Bồi thường & Hoàn tất'}
             </span>
             {(currentData.closed_at || currentData.resolved_time) && (
               <span className="text-[11px] text-outline font-mono">
@@ -391,6 +471,14 @@ export default function IncidentCompensationForm({
                 <div className="text-xs mt-1 space-y-1 leading-relaxed">
                   <p>• Điều khoản viện dẫn: <b>{currentData.contract_clause_ref || contractClauseRef}</b></p>
                   <p>• Lý do từ chối: {currentData.rejection_reason || resolutionNote}</p>
+                  {resolvedSurveyFileUrl && (
+                    <p>
+                      • Biên bản giám định:{' '}
+                      <a href={resolvedSurveyFileUrl} target="_blank" rel="noopener noreferrer" className="text-error font-bold underline">
+                        Xem tệp biên bản đính kèm
+                      </a>
+                    </p>
+                  )}
                   <p>• Hotline hỗ trợ khiếu nại: <b className="font-mono text-primary font-bold">{currentData.contact_hotline || '1900 1234'}</b></p>
                 </div>
               }
@@ -437,6 +525,23 @@ export default function IncidentCompensationForm({
                       Xem biên lai chuyển khoản
                     </a>
                   )}
+                </div>
+              )}
+
+              {resolvedSurveyFileUrl && (
+                <div className="p-3 bg-white rounded-xl border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-primary">
+                    Biên bản giám định đính kèm
+                  </span>
+                  <a
+                    href={resolvedSurveyFileUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs hover:bg-emerald-100 transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">description</span>
+                    <span>Xem tệp biên bản</span>
+                  </a>
                 </div>
               )}
 

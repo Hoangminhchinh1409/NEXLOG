@@ -116,6 +116,48 @@ const updateAccountStatus = async (req, res) => {
   }
 };
 
+const getStaffAccountLockCheck = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const result = await staffAccountService.getAccountLockCheck(id);
+    return res.status(200).json(result);
+  } catch (error) {
+    return sendSafeError(res, error, 'Lỗi khi kiểm tra điều kiện khóa tài khoản', 'getStaffAccountLockCheck');
+  }
+};
+
+const reassignDispatcherOrders = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { orderIds, newDispatcherId, reason } = req.body || {};
+    const result = await staffAccountService.reassignDispatcherOrdersBeforeLock(id, {
+      orderIds,
+      newDispatcherId,
+      reason,
+      managerId: req.user?.id || null
+    });
+    return res.status(200).json(result);
+  } catch (error) {
+    return sendSafeError(res, error, 'Lỗi khi chuyển giao đơn hàng của điều phối viên', 'reassignDispatcherOrders');
+  }
+};
+
+const reassignDriverTrip = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { tripId, newDriverId, reason } = req.body || {};
+    const result = await staffAccountService.reassignTripDriverBeforeLock(id, {
+      tripId,
+      newDriverId,
+      reason,
+      managerId: req.user?.id || null
+    });
+    return res.status(200).json(result);
+  } catch (error) {
+    return sendSafeError(res, error, 'Lỗi khi đổi tài xế thay thế cho chuyến vận đơn', 'reassignDriverTrip');
+  }
+};
+
 // ==========================================
 // MANAGER DRIVER PROFILES
 // ==========================================
@@ -217,7 +259,7 @@ const createDriver = async (req, res) => {
       if (Number(existingUser.role_id) !== 4) {
         const matchedBy = userByPhone && String(userByPhone.id) === String(existingUser.id) ? 'Số điện thoại' : 'Email';
         return res.status(409).json({
-          message: `Tài khoản không phải Driver: ${matchedBy} này đã thuộc về tài khoản "${existingUser.username}" (vai trò khác Tài xế). Vui lòng dùng SĐT/Email khác cho tài xế mới.`
+          message: `Tài khoản không phải Tài xế: ${matchedBy} này đã thuộc về tài khoản "${existingUser.username}" (vai trò khác Tài xế). Vui lòng dùng SĐT/Email khác cho tài xế mới.`
         });
       }
 
@@ -434,6 +476,9 @@ module.exports = {
   createStaffAccount,
   updateStaffAccount,
   updateAccountStatus,
+  getStaffAccountLockCheck,
+  reassignDispatcherOrders,
+  reassignDriverTrip,
   createDriver,
   updateDriverProfile
 };

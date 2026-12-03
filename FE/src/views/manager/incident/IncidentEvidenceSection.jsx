@@ -10,16 +10,32 @@ const ORDER_TYPE_VI = {
 const ORDER_STATUS_VI = {
   DRAFT: 'Nháp',
   PENDING: 'Chờ duyệt',
+  PENDING_DOCUMENTS: 'Chờ bổ sung chứng từ',
+  READY_FOR_PLANNING: 'Sẵn sàng xếp xe',
   CONFIRMED: 'Đã xác nhận',
   ASSIGNED: 'Đã phân công xe',
   ACCEPTED: 'Tài xế đã nhận chuyến',
   IN_PROGRESS: 'Đang thực hiện',
+  AT_PICKUP: 'Đã đến điểm lấy hàng',
   PICKED_UP: 'Đã lấy hàng',
   IN_TRANSIT: 'Đang vận chuyển',
+  IN_DELIVERY: 'Đang giao hàng',
+  CUSTOMS_HOLD: 'Tắc thông quan / Lưu kho',
+  HOLD: 'Tạm giữ / Lưu kho',
   DELIVERED: 'Đã giao hàng',
+  DELIVERED_EXCEPTION: 'Đã giao (có ngoại lệ)',
+  RETURNING: 'Đang hoàn hàng',
+  RETURNED: 'Đã hoàn hàng về kho',
   COMPLETED: 'Hoàn thành',
+  CLOSED: 'Đã đóng',
   CANCELLED: 'Đã hủy',
   EXCEPTION: 'Gặp sự cố'
+};
+
+const formatOrderStatusVi = (status) => {
+  if (!status) return 'Chưa cập nhật';
+  const normalized = String(status).trim().toUpperCase().replace(/[\s()-]+/g, '_').replace(/^_+|_+$/g, '');
+  return ORDER_STATUS_VI[normalized] || status;
 };
 
 export default function IncidentEvidenceSection({
@@ -28,6 +44,7 @@ export default function IncidentEvidenceSection({
   orderStatus,
   customerName,
   receiverName,
+  receiverPhone,
   contactPhone,
   routeDisplay,
   agreedPrice,
@@ -42,6 +59,7 @@ export default function IncidentEvidenceSection({
   requestedClaimAmount,
   claimCode,
   incidentSource,
+  sourceType = 'DISPATCHER_ESCALATED',
   escalatedTimeDisplay,
   escalationReasonDisplay,
   incidentCode,
@@ -49,17 +67,18 @@ export default function IncidentEvidenceSection({
   incidentTime,
   incidentLocation,
   incidentDescription,
-  tripEventsTimeline,
-  pickupPhoto,
-  sealPhoto,
-  podPhoto,
-  incidentPhoto,
-  incidentPhotosList,
+  compensationEvidencePhotos = [],
   cargoAffected,
   hasCoordinates = true,
+  onOpenOrderDetail,
   onOpenContractViewer,
   onOpenLocationMap
 }) {
+  const isCustomerSource = String(sourceType || '').toUpperCase() === 'CUSTOMER_CLAIM';
+  const evidenceItems = Array.isArray(compensationEvidencePhotos)
+    ? compensationEvidencePhotos.filter((item) => item?.url)
+    : [];
+  const displayReceiverPhone = receiverPhone || contactPhone;
   return (
     <>
       {/* MỤC 1 & 2: THÔNG TIN ĐƠN HÀNG & CHUYẾN XE */}
@@ -82,7 +101,7 @@ export default function IncidentEvidenceSection({
             <div className="flex items-center justify-between gap-2">
               <span className="text-on-surface-variant shrink-0">Trạng thái đơn:</span>
               <strong className="text-primary font-bold text-right">
-                {ORDER_STATUS_VI[String(orderStatus || '').toUpperCase()] || orderStatus}
+                {formatOrderStatusVi(orderStatus)}
               </strong>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -91,7 +110,7 @@ export default function IncidentEvidenceSection({
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-on-surface-variant shrink-0">Người nhận / Liên hệ:</span>
-              <strong className="text-primary font-semibold text-right">{receiverName} - {contactPhone}</strong>
+              <strong className="text-primary font-semibold text-right">{receiverName} - {displayReceiverPhone}</strong>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-on-surface-variant shrink-0">Tuyến:</span>
@@ -136,23 +155,33 @@ export default function IncidentEvidenceSection({
           </div>
         </div>
 
-        {/* Hàng chân Mục 1 & 2: Hợp đồng áp dụng & Nút Xem PDF */}
+        {/* Hàng chân Mục 1 & 2: Hợp đồng áp dụng, Nút Chi tiết đơn hàng & Xem hợp đồng */}
         <div className="pt-2 border-t border-surface-container/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
           <span className="text-primary font-semibold text-xs">
             Hợp đồng áp dụng: <b>{contractNumber}</b>
           </span>
 
-          <button
-            type="button"
-            onClick={onOpenContractViewer}
-            className="h-8.5 px-3.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-primary font-bold text-xs cursor-pointer border border-surface-container-highest transition-all shadow-2xs shrink-0"
-          >
-            Xem hợp đồng
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenOrderDetail}
+              className="h-8.5 px-3.5 rounded-xl bg-secondary/10 hover:bg-secondary/20 text-secondary font-bold text-xs cursor-pointer border border-secondary/30 transition-all shadow-2xs inline-flex items-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[16px]">receipt_long</span>
+              <span>Chi tiết đơn hàng</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenContractViewer}
+              className="h-8.5 px-3.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-primary font-bold text-xs cursor-pointer border border-surface-container-highest transition-all shadow-2xs shrink-0"
+            >
+              Xem hợp đồng
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* MỤC 3 & 4: YÊU CẦU BỒI THƯỜNG & THÔNG TIN CHUYỂN CẤP TỪ ĐPV */}
+      {/* MỤC 3 & 4: YÊU CẦU BỒI THƯỜNG & NGUỒN CHUYỂN ĐƠN */}
       <div className="p-3.5 bg-surface-container-low rounded-2xl border border-surface-container flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-2xs">
         <div className="flex items-center gap-6 shrink-0">
           <div>
@@ -160,16 +189,19 @@ export default function IncidentEvidenceSection({
               Số tiền yêu cầu bồi thường
             </span>
             <div className="font-mono font-black text-2xl text-error mt-0.5">
-              {requestedClaimAmount > 0 ? `${requestedClaimAmount.toLocaleString('vi-VN')} đ` : 'Chưa ghi nhận (Chờ giám định)'}
+              {requestedClaimAmount > 0 ? `${requestedClaimAmount.toLocaleString('vi-VN')} đ` : 'Chưa ghi nhận số tiền'}
             </div>
           </div>
 
-          <div className="border-l border-surface-container pl-6 space-y-0.5">
+          <div className="border-l border-surface-container pl-6 space-y-1">
             <div className="text-xs text-on-surface-variant font-medium">
-              Mã yêu cầu: <b className="font-mono text-primary">{claimCode || 'Chưa tạo Claim'}</b>
+              Mã yêu cầu: <b className="font-mono text-primary">{claimCode || 'Chưa tạo hồ sơ bồi thường'}</b>
             </div>
-            <div className="text-xs text-on-surface-variant font-medium">
-              Nguồn gửi: <b className="text-primary">{incidentSource}</b>
+            <div className="text-xs text-on-surface-variant font-medium flex items-center gap-1.5 flex-wrap">
+              <span>Nguồn gửi:</span>
+              <Tag color={isCustomerSource ? 'purple' : 'orange'} className="m-0 font-bold text-[11px]">
+                {isCustomerSource ? 'Khách hàng khiếu nại' : 'Điều phối viên chuyển lên'}
+              </Tag>
             </div>
             <div className="text-xs text-on-surface-variant font-medium">
               Ảnh hưởng hàng hóa:{' '}
@@ -184,16 +216,26 @@ export default function IncidentEvidenceSection({
           </div>
         </div>
 
-        {/* Thông tin chuyển cấp từ Điều phối viên */}
-        <div className="lg:max-w-md w-full p-2.5 rounded-xl bg-surface-container-lowest border border-surface-container space-y-0.5">
+        {/* Thông tin nguồn tiếp nhận (Khách hàng vs Điều phối viên) */}
+        <div className={`lg:max-w-md w-full p-2.5 rounded-xl border space-y-0.5 ${
+          isCustomerSource
+            ? 'bg-purple-50/70 border-purple-200'
+            : 'bg-surface-container-lowest border-surface-container'
+        }`}>
           <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="font-bold text-primary uppercase tracking-wider flex items-center gap-1">
-              <span className="material-symbols-outlined text-[14px] text-amber-600">forward_to_inbox</span>
-              Chuyển cấp từ Điều phối viên
+            <span className={`font-bold uppercase tracking-wider flex items-center gap-1 ${
+              isCustomerSource ? 'text-purple-900' : 'text-primary'
+            }`}>
+              <span className={`material-symbols-outlined text-[15px] ${
+                isCustomerSource ? 'text-purple-600' : 'text-amber-600'
+              }`}>
+                {isCustomerSource ? 'person_raised_hand' : 'forward_to_inbox'}
+              </span>
+              {isCustomerSource ? 'Khách hàng gửi khiếu nại' : 'Chuyển cấp từ Điều phối viên'}
             </span>
             <span className="font-mono text-on-surface-variant">{escalatedTimeDisplay}</span>
           </div>
-          <p className="text-[11px] text-on-surface-variant leading-snug line-clamp-2">
+          <p className="text-[11px] text-on-surface-variant leading-snug line-clamp-2 m-0">
             {escalationReasonDisplay}
           </p>
         </div>
@@ -245,96 +287,84 @@ export default function IncidentEvidenceSection({
           </div>
         </div>
 
-        {/* Mục 7: Mô tả nguyên nhân / Thiệt hại */}
-        <div className="space-y-1">
-          <span className="text-[11px] text-on-surface-variant font-medium block">
-            Mô tả nguyên nhân / Thiệt hại:
-          </span>
-          <div className="p-3 bg-surface-container-low rounded-xl border border-surface-container text-xs text-primary font-medium leading-relaxed">
+        {/* Mục 7: Mô tả nguyên nhân / Thiệt hại (làm nổi bật để Quản lý dễ đọc nhanh) */}
+        <div className="p-4 rounded-2xl bg-red-50/75 border border-red-200 border-l-4 border-l-error space-y-2 shadow-2xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-error uppercase tracking-wider inline-flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[18px]">report_problem</span>
+              Mô tả nguyên nhân / Thiệt hại
+            </span>
+            <Tag color={isCustomerSource ? 'purple' : 'red'} className="m-0 font-bold text-[10px]">
+              {isCustomerSource ? 'Nội dung khách hàng khai báo' : 'Báo cáo sự cố vận hành'}
+            </Tag>
+          </div>
+          <div className="p-3 bg-white/95 rounded-xl border border-red-100 text-sm text-slate-900 font-semibold leading-relaxed whitespace-pre-line">
             {incidentDescription}
           </div>
         </div>
 
-        {/* Mục 8: Các sự kiện của chuyến quanh thời điểm sự cố */}
-        <div className="space-y-1">
-          <span className="text-[11px] text-error font-semibold block">
-            Các sự kiện của chuyến quanh thời điểm sự cố:
-          </span>
-          <div className="p-2.5 bg-surface-container-low rounded-xl border border-surface-container text-xs text-primary font-mono leading-relaxed">
-            {tripEventsTimeline}
+        {/* Mục 9: Toàn bộ hình ảnh minh chứng khách hàng / tài xế gửi lên để yêu cầu bồi thường */}
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-primary uppercase tracking-wider inline-flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[16px] text-amber-600">photo_library</span>
+              Hình ảnh minh chứng yêu cầu bồi thường ({evidenceItems.length})
+            </span>
+            {onOpenOrderDetail && (
+              <button
+                type="button"
+                onClick={onOpenOrderDetail}
+                className="text-[11px] font-semibold text-secondary hover:underline cursor-pointer bg-transparent border-0 p-0"
+              >
+                Xem toàn bộ ảnh nhận/giao hàng tại Chi tiết đơn hàng →
+              </button>
+            )}
           </div>
-        </div>
 
-        {/* Mục 9: 4 Khung hình ảnh minh chứng */}
-        <div className="space-y-1.5 pt-1">
-          <span className="text-[11px] font-bold text-outline uppercase tracking-wider block">
-            Hình ảnh minh chứng:
-          </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {evidenceItems.length > 0 ? (
             <Image.PreviewGroup>
-              {/* 1. Ảnh hàng khi nhận */}
-              <div className="p-2 rounded-xl bg-surface-container-low border border-surface-container flex flex-col items-center justify-between text-center gap-1.5">
-                <div className="w-full h-20 rounded-lg overflow-hidden bg-black/5 shadow-inner flex items-center justify-center">
-                  {pickupPhoto ? (
-                    <Image src={pickupPhoto} alt="Ảnh hàng khi nhận" className="w-full h-20 object-cover" />
-                  ) : (
-                    <span className="text-[11px] text-outline italic">Chưa có ảnh</span>
-                  )}
-                </div>
-                <span className="text-[11px] font-bold text-primary">Ảnh hàng khi nhận</span>
-              </div>
-
-              {/* 2. Ảnh seal chì & biển số */}
-              <div className="p-2 rounded-xl bg-surface-container-low border border-surface-container flex flex-col items-center justify-between text-center gap-1.5">
-                <div className="w-full h-20 rounded-lg overflow-hidden bg-black/5 shadow-inner flex items-center justify-center">
-                  {sealPhoto ? (
-                    <Image src={sealPhoto} alt="Ảnh seal chì & biển số" className="w-full h-20 object-cover" />
-                  ) : (
-                    <span className="text-[11px] text-outline italic">Chưa có ảnh</span>
-                  )}
-                </div>
-                <span className="text-[11px] font-bold text-primary">Ảnh seal chì &amp; biển số</span>
-              </div>
-
-              {/* 3. Biên bản / POD giao hàng */}
-              <div className="p-2 rounded-xl bg-surface-container-low border border-surface-container flex flex-col items-center justify-between text-center gap-1.5">
-                <div className="w-full h-20 rounded-lg overflow-hidden bg-black/5 shadow-inner flex items-center justify-center">
-                  {podPhoto ? (
-                    <Image src={podPhoto} alt="Biên bản / POD giao hàng" className="w-full h-20 object-cover" />
-                  ) : (
-                    <span className="text-[11px] text-outline italic">Chưa có ảnh</span>
-                  )}
-                </div>
-                <span className="text-[11px] font-bold text-primary">Biên bản / POD giao hàng</span>
-              </div>
-
-              {/* 4. Ảnh hiện trường */}
-              <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-300 flex flex-col items-center justify-between text-center gap-1.5 relative">
-                {incidentPhotosList.length > 1 && (
-                  <span className="absolute top-3 right-3 z-10 px-1.5 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-bold pointer-events-none">
-                    +{incidentPhotosList.length - 1} ảnh
-                  </span>
-                )}
-                <div className="w-full h-20 rounded-lg overflow-hidden bg-black/5 shadow-inner flex items-center justify-center">
-                  {incidentPhoto ? (
-                    <Image src={incidentPhoto} alt="Ảnh hiện trường" className="w-full h-20 object-cover" />
-                  ) : (
-                    <span className="text-[11px] text-amber-800 italic">Chưa có ảnh</span>
-                  )}
-                </div>
-                {incidentPhotosList.length > 1 && (
-                  <div style={{ display: 'none' }}>
-                    {incidentPhotosList.slice(1).map((imgUrl, idx) => (
-                      <Image key={idx} src={imgUrl} alt={`Ảnh hiện trường ${idx + 2}`} />
-                    ))}
-                  </div>
-                )}
-                <span className="text-[11px] font-bold text-amber-950">
-                  Ảnh hiện trường ({incidentPhotosList.length})
-                </span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                {evidenceItems.map((item, idx) => {
+                  const isFromCustomer = String(item.source || '').toUpperCase() === 'CUSTOMER';
+                  return (
+                    <div
+                      key={`${item.url}-${idx}`}
+                      className={`p-2 rounded-xl border flex flex-col gap-1.5 ${
+                        isFromCustomer
+                          ? 'bg-purple-50/50 border-purple-200'
+                          : 'bg-amber-50/60 border-amber-200'
+                      }`}
+                    >
+                      <div className="w-full h-28 rounded-lg overflow-hidden bg-black/5 shadow-inner flex items-center justify-center">
+                        <Image
+                          src={item.url}
+                          alt={`Ảnh minh chứng #${idx + 1}`}
+                          className="w-full h-28 object-cover"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <Tag
+                          color={isFromCustomer ? 'purple' : 'orange'}
+                          className="m-0 text-[10px] font-bold"
+                        >
+                          {item.source_label || (isFromCustomer ? 'Khách hàng gửi' : 'Tài xế báo cáo')}
+                        </Tag>
+                        <span className="text-[10px] font-mono text-on-surface-variant font-semibold">
+                          #{idx + 1}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </Image.PreviewGroup>
-          </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-surface-container-low border border-dashed border-surface-container-highest text-center text-xs text-outline italic">
+              {isCustomerSource
+                ? 'Khách hàng chưa đính kèm hình ảnh minh chứng cho yêu cầu bồi thường này.'
+                : 'Tài xế chưa đính kèm hình ảnh minh chứng cho sự cố bồi thường này.'}
+            </div>
+          )}
         </div>
       </div>
     </>

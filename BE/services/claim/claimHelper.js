@@ -2,6 +2,8 @@ const prisma = require('../../config/prisma');
 const cloudinaryService = require('../cloudinaryService');
 const { parseOrderMeta } = require('../orderHelperService');
 const { serializePrisma, toBigInt, toNum, formatDateOnly } = require('../../utils/prismaHelper');
+const { parseSurveyReportField } = require('../../utils/surveyReportHelper');
+const { getSuggestedCompensationAmount } = require('../../utils/incidentCompensationRules');
 
 const DEFAULT_CLAIM_WINDOW_DAYS = 14;
 const DEFAULT_LIABILITY_CAP = 500000000;
@@ -44,6 +46,8 @@ const INCIDENT_TYPE_DISPLAY_MAP = {
   'CARGO_HELD': 'Hàng bị giữ',
   'SEIZED_BY_AUTHORITY': 'Cơ quan chức năng giữ xe',
   'HELD_BY_AUTHORITIES': 'Kiểm tra hải quan / CSGT',
+  'Customs Clearance Failed': 'Hàng không được thông quan',
+  'CUSTOMS_CLEARANCE_FAILED': 'Hàng không được thông quan',
   'FAILED_DELIVERY': 'Giao hàng không thành công',
   'Delivery Delay': 'Giao trễ gây thiệt hại',
   'DELIVERY_DELAY': 'Giao trễ gây thiệt hại',
@@ -228,6 +232,7 @@ const formatPublicClaim = (row) => {
   if (!row) return null;
   const s = serializePrisma(row);
   const idNum = toNum(row.id);
+  const parsedSurvey = parseSurveyReportField(s.assessment_result);
   return {
     id: idNum,
     claim_code: `CLM-${String(idNum).padStart(4, '0')}`,
@@ -242,7 +247,11 @@ const formatPublicClaim = (row) => {
     evidence_photos: parseEvidencePhotos(s),
     status: String(s.status || 'PENDING').toUpperCase(),
     outcome: s.outcome || null,
-    assessment_result: s.assessment_result || null,
+    assessment_result: parsedSurvey.survey_org_report,
+    survey_org_name: parsedSurvey.survey_org_name,
+    survey_report_number: parsedSurvey.survey_report_number,
+    survey_org_report: parsedSurvey.survey_org_report,
+    survey_report_file_url: parsedSurvey.survey_report_file_url,
     damage_percentage: s.damage_percentage !== null && s.damage_percentage !== undefined ? Number(s.damage_percentage) : null,
     contract_clause_ref: s.contract_clause_ref || null,
     rejection_reason: s.rejection_reason || null,
@@ -395,17 +404,24 @@ const formatDetailedClaim = (row, activeContractMap = {}) => {
   }
 
   const cargosList = Array.isArray(order?.order_cargos)
-    ? order.order_cargos
+    ? order.order_cargos.filter(Boolean)
     : order?.order_cargos
       ? [order.order_cargos]
       : [];
-  const firstCargo = cargosList[0] || null;
-  const declaredValue =
-    firstCargo?.declared_value !== null && firstCargo?.declared_value !== undefined
-      ? Number(firstCargo.declared_value)
-      : null;
-  const cargoDescription = firstCargo?.cargo_name
-    ? `${firstCargo.cargo_name}${firstCargo.quantity ? ` - ${firstCargo.quantity} ${firstCargo.unit || 'kiện'}` : ''}${firstCargo.actual_weight_kg ? ` - ${firstCargo.actual_weight_kg} kg` : ''}`
+  const declaredValues = cargosList
+    .map((c) => c.declared_value)
+    .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+    .map(Number);
+  const declaredValue = declaredValues.length > 0
+    ? declaredValues.reduce((sum, v) => sum + v, 0)
+    : null;
+  const cargoDescription = cargosList.length > 0
+    ? cargosList
+        .map(
+          (c) =>
+            `${c.cargo_name || 'Hàng hóa'}${c.quantity ? ` - ${c.quantity} ${c.unit || 'kiện'}` : ''}${c.actual_weight_kg ? ` - ${c.actual_weight_kg} kg` : ''}`
+        )
+        .join('; ')
     : 'Hàng hóa theo đơn vận chuyển';
 
   const pickupLoc = order?.locations_orders_pickup_location_idTolocations || null;
@@ -420,16 +436,30 @@ const formatDetailedClaim = (row, activeContractMap = {}) => {
   const liabilityLimit = contractCap > 0 ? contractCap : DEFAULT_LIABILITY_CAP;
   const requestedOrApproved = Math.max(Number(base.amount || 0), Number(base.approved_amount || 0));
   const isExceedingCap = requestedOrApproved > liabilityLimit;
+  // Mức hệ thống gợi ý theo % hư hỏng / phương án đã lưu; null khi chưa thẩm định hoặc chưa khai báo giá trị
+  const suggestedAmount = getSuggestedCompensationAmount({
+    declaredValue,
+    damagePercentage: base.damage_percentage,
+    handlingMethod: base.outcome,
+    liabilityCap: liabilityLimit
+  });
 
   const pickupPhotos = [];
   const sealPhotos = [];
   const deliveryPhotos = [];
+  const pushUnique = (list, url) => {
+    if (url && !list.includes(url)) list.push(url);
+  };
   (order?.delivery_evidences || []).forEach((ev) => {
     if (!ev?.file_link) return;
-    const t = String(ev.type || '').toUpperCase();
-    if (t === 'SEAL') sealPhotos.push(ev.file_link);
-    else if (t === 'PICKUP' || t === 'CHECKIN') pickupPhotos.push(ev.file_link);
-    else if (t === 'DELIVERY' || t === 'DAMAGE' || t === 'POD') deliveryPhotos.push(ev.file_link);
+    const t = String(ev.type || '').trim().toUpperCase();
+    if (['SEAL', 'TRANSITSEAL', 'TRANSIT_SEAL', 'CUTSEAL', 'CUT_SEAL'].includes(t)) {
+      pushUnique(sealPhotos, ev.file_link);
+    } else if (['PICKUP', 'CHECKIN', 'CARGOPHOTO', 'CARGO_PHOTO', 'LOADEDCARGO', 'LOADED_CARGO'].includes(t)) {
+      pushUnique(pickupPhotos, ev.file_link);
+    } else if (['DELIVERY', 'DAMAGE', 'POD', 'UNLOADED', 'RETURNWAREHOUSE', 'RETURN_WAREHOUSE'].includes(t)) {
+      pushUnique(deliveryPhotos, ev.file_link);
+    }
   });
 
   const tripObj = incident?.trips || null;
@@ -442,7 +472,7 @@ const formatDetailedClaim = (row, activeContractMap = {}) => {
 
   let sourceDisplay = 'Sự cố vận chuyển';
   if (base.source === 'CUSTOMER_CLAIM') {
-    sourceDisplay = 'Khách hàng khiếu nại (Tracking Page)';
+    sourceDisplay = 'Khách hàng khiếu nại (Trang tra cứu)';
   } else if (base.source === 'DISPATCHER_ESCALATED') {
     sourceDisplay = 'ĐPV chuyển tiếp sự cố nghiêm trọng';
   } else if (base.source === 'DRIVER_REPORTED') {
@@ -521,6 +551,7 @@ const formatDetailedClaim = (row, activeContractMap = {}) => {
     contract_cap: contractCap,
     liability_limit: liabilityLimit,
     is_exceeding_cap: isExceedingCap,
+    suggested_amount: suggestedAmount,
     created_by_name: s.users_compensation_claims_created_byTousers?.full_name || base.submitted_by_name || 'Khách hàng (Guest)',
     reviewed_by_name: s.users_compensation_claims_reviewed_byTousers?.full_name || null,
     called_by_name: s.users_compensation_claims_called_byTousers?.full_name || null,

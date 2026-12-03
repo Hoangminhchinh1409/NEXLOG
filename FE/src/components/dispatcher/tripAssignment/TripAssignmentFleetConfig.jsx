@@ -34,7 +34,6 @@ export default function TripAssignmentFleetConfig({
   setSelectedDriver2,
   drivers
 }) {
-  const [mountNowMs] = React.useState(() => Date.now());
   return (
     <div className="space-y-3.5">
       {/* Cấu hình điểm trả hàng */}
@@ -173,7 +172,7 @@ export default function TripAssignmentFleetConfig({
         <div className="p-2.5 bg-red-50 border border-red-300 rounded text-[11px] text-red-900 flex items-center gap-1.5">
           <AlertTriangle size={14} className="text-red-600 shrink-0" />
           <span>
-            Cảnh báo quá tải (BR-12 / MSG34): Khối lượng thực tế (<b>{(Number(actualWeight) || 0).toLocaleString()} kg</b>) vượt tải trọng xe đang chọn (<b>{selectedTruckSpec.maxPayloadKg.toLocaleString()} kg</b>).
+            Cảnh báo quá tải: Khối lượng thực tế (<b>{(Number(actualWeight) || 0).toLocaleString()} kg</b>) vượt tải trọng xe đang chọn (<b>{selectedTruckSpec.maxPayloadKg.toLocaleString()} kg</b>).
             {vehicleAnalysis?.recommendedSpec?.label ? (
               <> Đề xuất chọn <b>{vehicleAnalysis.recommendedSpec.label}</b>!</>
             ) : null}
@@ -185,56 +184,29 @@ export default function TripAssignmentFleetConfig({
         <div className="p-2.5 bg-amber-50 border border-amber-300 rounded text-[11px] text-amber-900 flex items-center gap-1.5">
           <AlertTriangle size={14} className="text-amber-600 shrink-0" />
           <span>
-            <b>MSG43:</b> Thời gian chạy dự kiến <b>{totalTripHours.toFixed(1)} giờ</b> (&gt; 8 giờ) – đề xuất bố trí 2 tài xế.
+            <b>Lưu ý ca dài:</b> Thời gian chạy dự kiến <b>{totalTripHours.toFixed(1)} giờ</b> (&gt; 8 giờ) – đề xuất bố trí 2 tài xế.
           </span>
         </div>
       )}
 
       {/* Chọn Tài xế 1 & Tài xế 2 */}
       {(() => {
-        const parseStartMs = (raw) => {
-          if (!raw) return mountNowMs;
-          const str = String(raw).trim();
-          const vn = str.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/);
-          if (vn) {
-            const dt = new Date(`${vn[3]}-${vn[2]}-${vn[1]}T${vn[4]}:${vn[5]}:00+07:00`);
-            if (!Number.isNaN(dt.getTime())) return dt.getTime();
-          }
-          const parsed = new Date(str).getTime();
-          return Number.isNaN(parsed) ? mountNowMs : parsed;
-        };
-        const newStartMs = parseStartMs(plannedStart);
-        const newDurMs = (Number(totalTripHours) > 0 ? Number(totalTripHours) : 1) * 3600000;
-        const newEndMs = newStartMs + newDurMs;
-        const REST_BUFFER_MS = 30 * 60000;
-        const nowMs = mountNowMs;
-
-        const findConflictingWindow = (d) => {
+        const getActiveTripWindow = (d) => {
           const windows = Array.isArray(d.active_trip_windows) ? d.active_trip_windows : [];
-          for (const w of windows) {
-            if (!w?.planned_start) continue;
-            const exStartMs = new Date(w.planned_start).getTime();
-            const rawExEndMs = w.planned_end ? new Date(w.planned_end).getTime() : exStartMs + 3600000;
-            const isRunningNow = ['In Progress', 'In Transit', 'Loading Started', 'Loading Done'].includes(w.status);
-            const effectiveExEndMs = isRunningNow ? Math.max(rawExEndMs, nowMs) : rawExEndMs;
-            if (newStartMs < effectiveExEndMs + REST_BUFFER_MS && newEndMs > exStartMs - REST_BUFFER_MS) {
-              return w;
-            }
-          }
-          return null;
+          return windows[0] || null;
         };
 
         const sortedDrivers = [...drivers].sort((a, b) => {
           const score = (d) => {
             const rawSt = String(d.status || '').toUpperCase();
+            const isOnTrip = rawSt === 'ON_TRIP' || rawSt === 'ON_DUTY' || rawSt === 'ON TRIP';
             const isLeave = rawSt === 'LEAVE' || rawSt === 'RESTING' || rawSt === 'INACTIVE' || d.is_on_leave_today;
             const isSuspended = rawSt === 'SUSPENDED' || d.status === 'Chờ khám';
-            const conflictWin = findConflictingWindow(d);
+            const activeWin = getActiveTripWindow(d);
             const dailyH = Number(d.daily_hours ?? d.shift_hours_today ?? d.hours_driven ?? 0);
             const weeklyH = Number(d.weekly_hours ?? 0);
             const isLimit = d.hour_limit_status === 'LIMIT_REACHED' || dailyH >= 10 || weeklyH >= 48;
-            if (isLeave || isSuspended || conflictWin || isLimit) return 3;
-            if (rawSt === 'ON_TRIP' || rawSt === 'ON_DUTY' || rawSt === 'ON TRIP') return 1;
+            if (isLeave || isSuspended || isOnTrip || activeWin || isLimit) return 3;
             if (d.hour_limit_status === 'WARNING' || dailyH >= 6.5 || weeklyH >= 38.5) return 2;
             return 0;
           };
@@ -256,21 +228,23 @@ export default function TripAssignmentFleetConfig({
             const isOnTrip = rawSt === 'ON_TRIP' || rawSt === 'ON_DUTY' || rawSt === 'ON TRIP';
             const isLeave = rawSt === 'LEAVE' || rawSt === 'RESTING' || rawSt === 'INACTIVE' || d.is_on_leave_today;
             const isSuspended = rawSt === 'SUSPENDED' || d.status === 'Chờ khám';
-            const conflictWin = findConflictingWindow(d);
+            const activeWin = getActiveTripWindow(d);
+            const hasUnfinishedTrip = isOnTrip || Boolean(activeWin);
             const isLimitReached = limitStatus === 'LIMIT_REACHED';
             const isBlocked =
               isLeave ||
               isSuspended ||
-              Boolean(conflictWin) ||
+              hasUnfinishedTrip ||
               (isSecond && d.name === selectedDriver1) ||
               isLimitReached;
 
+            const activeTripCode = activeWin?.trip_code || d.current_trip || '';
             const statusLabel = isLeave
               ? 'Nghỉ phép'
-              : conflictWin
-              ? `Trùng giờ (${conflictWin.trip_code})`
-              : isOnTrip
-              ? `Đang chạy (${d.current_trip || 'chuyến'}) · Trống giờ này`
+              : hasUnfinishedTrip
+              ? activeTripCode
+                ? `Đang chạy (${activeTripCode})`
+                : 'Đang có chuyến chưa hoàn thành'
               : isSuspended
               ? d.status || 'Không khả dụng'
               : 'Sẵn sàng';
@@ -286,10 +260,8 @@ export default function TripAssignmentFleetConfig({
                     </span>
                     <span
                       className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
-                        isLimitReached || conflictWin
+                        isLimitReached || hasUnfinishedTrip
                           ? 'bg-red-50 text-red-600'
-                          : isOnTrip
-                          ? 'bg-emerald-50 text-emerald-700'
                           : isLeave
                           ? 'bg-gray-100 text-gray-500'
                           : limitStatus === 'WARNING'

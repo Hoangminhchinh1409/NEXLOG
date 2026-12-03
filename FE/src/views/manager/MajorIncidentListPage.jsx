@@ -29,7 +29,7 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
   const [summary, setSummary] = useState({ total: 0, pending: 0, escalated: 0, approved: 0, paid: 0, rejected: 0, resolved: 0 });
 
   // Filters
-  const [statusFilter, setStatusFilter] = useState(() => pickFilter(initialStatus, VALID_STATUS_FILTERS, 'ESCALATED')); // mặc định: chờ xét duyệt
+  const [statusFilter, setStatusFilter] = useState(() => pickFilter(initialStatus, VALID_STATUS_FILTERS, 'ALL')); // mặc định: tất cả sự cố
   const [typeFilter, setTypeFilter] = useState(() => pickFilter(initialType, VALID_TYPE_FILTERS, 'ALL'));
   const [periodFilter, setPeriodFilter] = useState(() => pickPeriod(initialPeriod)); // null = mọi kỳ
   const [searchQuery, setSearchQuery] = useState('');
@@ -38,8 +38,8 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
 
-  const fetchIncidents = React.useCallback(async () => {
-    setLoading(true);
+  const fetchIncidents = React.useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     try {
       const params = {};
       if (statusFilter !== 'ALL') params.status = statusFilter;
@@ -52,10 +52,12 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
         setSummary(data.summary);
       }
     } catch (error) {
-      console.error('Lỗi tải danh sách sự cố lớn:', error);
-      message.error('Không thể tải danh sách sự cố từ máy chủ.');
+      if (!silent) {
+        console.error('Lỗi tải danh sách sự cố lớn:', error);
+        message.error('Không thể tải danh sách sự cố từ máy chủ.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [statusFilter, typeFilter, periodFilter]);
 
@@ -63,7 +65,27 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
     const timer = setTimeout(() => {
       fetchIncidents();
     }, 0);
-    return () => clearTimeout(timer);
+    // Tự động đồng bộ mỗi 10s và khi quay lại tab để cập nhật ngay khi khách xác nhận đã nhận tiền
+    const poll = setInterval(() => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchIncidents({ silent: true });
+      }
+    }, 10000);
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchIncidents({ silent: true });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    return () => {
+      clearTimeout(timer);
+      clearInterval(poll);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
   }, [fetchIncidents]);
 
   const handleOpenDetail = (record) => {
@@ -147,7 +169,7 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
         <div className="text-xs">
           <span className="font-mono text-primary font-medium">
             {r.escalated_time ? new Date(r.escalated_time).toLocaleString('vi-VN') : (
-              r.reported_time ? new Date(r.reported_time).toLocaleString('vi-VN') : 'N/A'
+              r.reported_time ? new Date(r.reported_time).toLocaleString('vi-VN') : 'Chưa có'
             )}
           </span>
         </div>
@@ -165,7 +187,7 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
             {amt.toLocaleString('vi-VN')} đ
           </span>
         ) : (
-          <span className="text-outline text-xs italic block text-right">Không phát sinh</span>
+          <span className="text-outline text-xs italic block text-right">Chưa ghi nhận số tiền</span>
         );
       }
     },
@@ -266,7 +288,7 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
             <span className="material-symbols-outlined text-[22px]">pending_actions</span>
           </div>
           <div>
-            <div className="text-xs text-on-surface-variant font-medium">Chờ xét duyệt (Escalated)</div>
+            <div className="text-xs text-on-surface-variant font-medium">Chờ xét duyệt</div>
             <div className="text-xl font-black text-amber-600 font-mono">{summary.escalated || 0}</div>
           </div>
         </div>
@@ -304,12 +326,12 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="h-9 px-3 bg-surface-container-low border border-surface-container rounded-xl text-xs font-bold text-primary focus:outline-none cursor-pointer"
               >
+                <option value="ALL">Tất cả ({summary.total || 0})</option>
                 <option value="ESCALATED">Chờ xét duyệt ({summary.escalated || 0})</option>
                 <option value="APPROVED">Đã duyệt - chờ thanh toán ({summary.approved || 0})</option>
                 <option value="PAID">Đã chi trả - chờ khách xác nhận ({summary.paid || 0})</option>
                 <option value="REJECTED">Đã từ chối - chờ gọi khách ({summary.rejected || 0})</option>
                 <option value="RESOLVED">Đã hoàn tất (Đóng) ({summary.resolved || 0})</option>
-                <option value="ALL">Tất cả ({summary.total || 0})</option>
               </select>
             </div>
 
@@ -321,11 +343,11 @@ export default function MajorIncidentListPage({ readOnly = false, initialStatus,
                 className="h-9 px-3 bg-surface-container-low border border-surface-container rounded-xl text-xs font-bold text-primary focus:outline-none cursor-pointer max-w-[220px]"
               >
                 <option value="ALL">Tất cả loại sự cố cần duyệt bồi thường</option>
-                <option value="DAMAGED_LOST_CARGO">Hàng hư hỏng / mất (Damaged/Lost)</option>
-                <option value="TRAFFIC_ACCIDENT">Tai nạn giao thông (Traffic Accident)</option>
-                <option value="CARGO_HELD">Hàng bị giữ (Cargo Held)</option>
-                <option value="DELIVERY_DELAY">Giao trễ gây thiệt hại (Delivery Delay)</option>
-                <option value="WRONG_DELIVERY">Giao nhầm / giao sai (Wrong Delivery)</option>
+                <option value="DAMAGED_LOST_CARGO">Hàng hư hỏng / mất</option>
+                <option value="TRAFFIC_ACCIDENT">Tai nạn giao thông</option>
+                <option value="CARGO_HELD">Hàng bị giữ</option>
+                <option value="DELIVERY_DELAY">Giao trễ gây thiệt hại</option>
+                <option value="WRONG_DELIVERY">Giao nhầm / giao sai</option>
               </select>
             </div>
 

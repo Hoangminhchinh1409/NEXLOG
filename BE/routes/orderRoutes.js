@@ -18,8 +18,10 @@ const {
   resumeOrderFromHoldOrWarehouse,
   getOrderByToken,
   publicQuickLookupOrder,
+  sendTrackingLinkFromLookup,
   submitGuestClaimByToken,
   confirmGuestClaimPayment,
+  supplementGuestClaim,
   getPublicCaptcha,
   customerAgreeOrderPrice,
   customerUploadDocuments,
@@ -73,7 +75,7 @@ const consultationLimiter = rateLimit({
 
 const trackingViewLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
-  limit: 60,
+  limit: 300,
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: 'Bạn đã thử quá nhiều lần. Vui lòng thử lại sau.', code: 'MSG28' }
@@ -94,6 +96,16 @@ const quickLookupLimiter = rateLimit({
   message: { message: 'Bạn đã thử quá nhiều lần. Vui lòng thử lại sau.', code: 'MSG28' }
 });
 router.post('/public-quick-lookup', quickLookupLimiter, publicQuickLookupOrder);
+
+// 3c. Khách hàng: Gửi link trang theo dõi /t/{token} (có ô khiếu nại) về email đã lưu, dùng vé do tra cứu nhanh cấp
+const trackingLinkLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 3,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Bạn đã yêu cầu gửi link quá nhiều lần. Vui lòng thử lại sau.', code: 'MSG28' }
+});
+router.post('/public-lookup/tracking-link', trackingLinkLimiter, sendTrackingLinkFromLookup);
 
 // 4. Khách hàng: Đồng ý chốt giá cước đơn hàng (Public)
 router.post('/customer-agree/:token', customerAgreeOrderPrice);
@@ -117,6 +129,9 @@ router.post('/customer-claim/:token', claimSubmitLimiter, submitGuestClaimByToke
 
 // 5b. Khách hàng: Xác nhận đã nhận tiền bồi thường trên Tracking Page (Public - BF-04)
 router.post('/customer-confirm-claim/:token', claimSubmitLimiter, confirmGuestClaimPayment);
+
+// 5c. Khách hàng: Bổ sung hồ sơ bồi thường đang chờ thẩm định (Public - BF-04)
+router.post('/customer-claim/:token/:claimId/supplement', claimSubmitLimiter, supplementGuestClaim);
 
 // 5b. Điều phối viên: Từ chối 1 chứng từ & tự động gửi email yêu cầu khách tải lại
 router.post('/:id/reject-document', ...requireDispatcherOrAdmin, rejectOrderDocument);

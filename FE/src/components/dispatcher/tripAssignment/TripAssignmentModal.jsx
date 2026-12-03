@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Modal, Button, Tag, Input, DatePicker, message } from "antd";
+import { Modal, Button, Tag, Input, DatePicker, Select, message } from "antd";
 import dayjs from "dayjs";
 import { Box, ExternalLink } from "lucide-react";
 import { dispatcherApi } from "../../../api/dispatcherApi";
 import {
   getVehicleSpecByKey,
   analyzeVehicleRecommendation,
+  sortVehiclesLargestFirst,
   VEHICLE_SPECS,
 } from "../../../data/dispatcherPresets";
 import LoadPlan3DModal from "../loadPlan/LoadPlan3DModal";
@@ -174,21 +175,6 @@ function TripAssignmentModalContent({
   const [modalMountNowMs] = useState(() => Date.now());
   const internalFleetOptions = useMemo(() => {
     if (!Array.isArray(trucks) || trucks.length === 0) return [];
-    const parseVnStartMs = (raw) => {
-      if (!raw) return modalMountNowMs;
-      const str = String(raw).trim();
-      const vn = str.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/);
-      if (vn) {
-        const dt = new Date(`${vn[3]}-${vn[2]}-${vn[1]}T${vn[4]}:${vn[5]}:00+07:00`);
-        if (!Number.isNaN(dt.getTime())) return dt.getTime();
-      }
-      const parsed = new Date(str).getTime();
-      return Number.isNaN(parsed) ? modalMountNowMs : parsed;
-    };
-    const newStartMs = parseVnStartMs(plannedStart);
-    const newEndMs = newStartMs + 3600000;
-    const REST_BUFFER_MS = 30 * 60000;
-
     return trucks.map((liveTruck) => {
       const plate =
         liveTruck.plate_number || liveTruck.plate || `XE-${liveTruck.id}`;
@@ -199,34 +185,24 @@ function TripAssignmentModalContent({
         rawStatus === "ON TRIP" ||
         rawStatus === "ON_TRIP" ||
         rawStatus === "IN_TRANSIT" ||
-        rawStatus === "IN_PROGRESS";
+        rawStatus === "IN_PROGRESS" ||
+        rawStatus === "IN_USE";
 
       const windows = Array.isArray(liveTruck.active_trip_windows) ? liveTruck.active_trip_windows : [];
-      let conflictWin = null;
-      for (const w of windows) {
-        if (!w?.planned_start) continue;
-        const exStartMs = new Date(w.planned_start).getTime();
-        const rawExEndMs = w.planned_end ? new Date(w.planned_end).getTime() : exStartMs + 3600000;
-        const isRunningNow = ["In Progress", "In Transit", "Loading Started", "Loading Done"].includes(w.status);
-        const effectiveExEndMs = isRunningNow ? Math.max(rawExEndMs, modalMountNowMs) : rawExEndMs;
-        if (newStartMs < effectiveExEndMs + REST_BUFFER_MS && newEndMs > exStartMs - REST_BUFFER_MS) {
-          conflictWin = w;
-          break;
-        }
-      }
+      const activeTripWin = windows[0] || null;
+      const hasUnfinishedTrip = isOnTrip || Boolean(activeTripWin);
 
-      const isBlocked = isMaintenance || Boolean(conflictWin);
+      const isBlocked = isMaintenance || hasUnfinishedTrip;
       let statusLabel = "Sẵn sàng";
       let badgeType = "AVAILABLE";
       if (isMaintenance) {
         statusLabel = rawStatus === "MAINTENANCE" ? "Đang bảo dưỡng" : "Ngưng hoạt động";
         badgeType = "MAINTENANCE";
-      } else if (conflictWin) {
-        statusLabel = `Trùng giờ (${conflictWin.trip_code})`;
+      } else if (hasUnfinishedTrip) {
+        statusLabel = activeTripWin?.trip_code
+          ? `Đang chạy (${activeTripWin.trip_code})`
+          : "Đang có chuyến chưa hoàn thành";
         badgeType = "CONFLICT";
-      } else if (isOnTrip) {
-        statusLabel = "Đang chạy · Trống giờ này";
-        badgeType = "ON_TRIP_FREE";
       } else if (rawStatus !== "AVAILABLE" && rawStatus !== "ACTIVE") {
         statusLabel = liveTruck.status || "Không khả dụng";
         badgeType = "OTHER";
@@ -263,10 +239,10 @@ function TripAssignmentModalContent({
         label: `${plate} · ${modelText} · ${payloadText} · ${statusLabel}`,
       };
     }).sort((a, b) => {
-      const rank = { AVAILABLE: 0, ON_TRIP_FREE: 1, CONFLICT: 2, MAINTENANCE: 3, OTHER: 4 };
-      return (rank[a.badgeType] ?? 5) - (rank[b.badgeType] ?? 5);
+      const rank = { AVAILABLE: 0, CONFLICT: 1, MAINTENANCE: 2, OTHER: 3 };
+      return (rank[a.badgeType] ?? 4) - (rank[b.badgeType] ?? 4);
     });
-  }, [trucks, plannedStart, modalMountNowMs]);
+  }, [trucks]);
 
   // Bộ lọc danh sách xe: CHỈ hiển thị các xe CÙNG HẠNG TẢI TRỌNG đã chốt (khác biển số)
   const filteredFleetOptions = useMemo(() => {
@@ -282,12 +258,8 @@ function TripAssignmentModalContent({
 
   const defaultOption = useMemo(() => {
     const available = filteredFleetOptions.find((o) => !o.disabled);
-    return (
-      available?.value ||
-      filteredFleetOptions[0]?.value ||
-      internalFleetOptions[0]?.value
-    );
-  }, [filteredFleetOptions, internalFleetOptions]);
+    return available?.value || undefined;
+  }, [filteredFleetOptions]);
 
   const [selectedTruckPlateState, setSelectedTruckPlate] =
     useState(defaultOption);
@@ -331,6 +303,64 @@ function TripAssignmentModalContent({
   const [driverCount, setDriverCount] = useState(1);
   const [selectedDriver1, setSelectedDriver1] = useState(undefined);
   const [selectedDriver2, setSelectedDriver2] = useState(undefined);
+
+  // Đơn tách nhiều xe (giữ nguyên 1 đơn duy nhất, sắp xếp xe lớn trước -> xe nhỏ sau)
+  // Điều phối có thể tự thêm/bớt đơn vị xe tách chuyến ngay trong màn hình Xếp chuyến
+  const [manualSplitVehicles, setManualSplitVehicles] = useState(() => {
+    const rawSplit = order?.split_details || order?.web_workflow?.split_details || null;
+    if (Array.isArray(rawSplit?.split_vehicles) && rawSplit.split_vehicles.length >= 2) {
+      return sortVehiclesLargestFirst(rawSplit.split_vehicles);
+    }
+    const cnt = Number(rawSplit?.split_count || 0);
+    if (cnt >= 2) {
+      const target = rawSplit?.vehicle_target || agreedVehicleSpecKey || "TRUCK_2.5T";
+      return Array.from({ length: Math.min(10, cnt) }, () => target);
+    }
+    return [];
+  });
+
+  const splitVehicleKeys = useMemo(() => {
+    return manualSplitVehicles.length >= 2
+      ? sortVehiclesLargestFirst(manualSplitVehicles)
+      : [];
+  }, [manualSplitVehicles]);
+
+  const isMultiTruckSplitOrder = splitVehicleKeys.length >= 2;
+  const [splitSlotAssignments, setSplitSlotAssignments] = useState(() =>
+    splitVehicleKeys.map(() => ({ truck_plate: undefined, driver_name: undefined })),
+  );
+
+  const handleAddTripSplitVehicle = () => {
+    setManualSplitVehicles((prev) => {
+      if (prev.length < 2) {
+        const baseVeh = agreedVehicleSpecKey || "TRUCK_2.5T";
+        return [baseVeh, baseVeh];
+      }
+      if (prev.length >= 10) return prev;
+      return [...prev, prev[prev.length - 1] || agreedVehicleSpecKey || "TRUCK_2.5T"];
+    });
+    setSplitSlotAssignments((prev) => {
+      if (prev.length < 2) {
+        return [
+          { truck_plate: selectedTruckPlate || undefined, driver_name: selectedDriver1 || undefined },
+          { truck_plate: undefined, driver_name: undefined },
+        ];
+      }
+      if (prev.length >= 10) return prev;
+      return [...prev, { truck_plate: undefined, driver_name: undefined }];
+    });
+  };
+
+  const handleRemoveTripSplitVehicle = (idx) => {
+    setManualSplitVehicles((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      return next.length < 2 ? [] : next;
+    });
+    setSplitSlotAssignments((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      return next.length < 2 ? [] : next;
+    });
+  };
   const [selectedVendor, setSelectedVendor] = useState(undefined);
   const [vendorVehicleCount, setVendorVehicleCount] = useState(1);
   const [vendorCost, setVendorCost] = useState("");
@@ -365,12 +395,11 @@ function TripAssignmentModalContent({
         setDrivers(driverData);
         const availDriver = driverData.find((d) => {
           const rawSt = String(d.status || "").toUpperCase();
-          return rawSt === "AVAILABLE" || rawSt === "ACTIVE";
+          const hasActiveTrip = Array.isArray(d.active_trip_windows) && d.active_trip_windows.length > 0;
+          return (rawSt === "AVAILABLE" || rawSt === "ACTIVE") && !hasActiveTrip && !d.is_on_leave_today;
         });
         if (availDriver?.name) {
           setSelectedDriver1(availDriver.name);
-        } else if (driverData[0]?.name) {
-          setSelectedDriver1(driverData[0].name);
         } else {
           setSelectedDriver1(undefined);
         }
@@ -454,6 +483,91 @@ function TripAssignmentModalContent({
   const totalTripHours = routeSummary.durationMins / 60;
 
   const handleAssignInternal = async () => {
+    // Trường hợp đơn tách N xe trên cùng 1 đơn hàng -> điều đồng thời N xe + N tài xế
+    if (isMultiTruckSplitOrder) {
+      const normalizedSlots = splitVehicleKeys.map((vehKey, idx) => ({
+        vehKey,
+        truck_plate: splitSlotAssignments[idx]?.truck_plate
+          ? String(splitSlotAssignments[idx].truck_plate).split(" ")[0].trim()
+          : "",
+        driver_name: splitSlotAssignments[idx]?.driver_name
+          ? String(splitSlotAssignments[idx].driver_name).split("·")[0].trim()
+          : "",
+      }));
+
+      for (let i = 0; i < normalizedSlots.length; i++) {
+        if (!normalizedSlots[i].truck_plate) {
+          message.error(`Vui lòng chọn biển số cho Xe #${i + 1}!`);
+          return;
+        }
+        if (!normalizedSlots[i].driver_name) {
+          message.error(`Vui lòng chọn tài xế cho Xe #${i + 1}!`);
+          return;
+        }
+      }
+      const uniquePlates = new Set(normalizedSlots.map((s) => s.truck_plate));
+      if (uniquePlates.size < normalizedSlots.length) {
+        message.error("Các xe tách chuyến phải có biển số khác nhau!");
+        return;
+      }
+      const uniqueDrivers = new Set(normalizedSlots.map((s) => s.driver_name));
+      if (uniqueDrivers.size < normalizedSlots.length) {
+        message.error("Mỗi xe tách chuyến phải có một tài xế khác nhau!");
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        const createdTrips = [];
+        for (let idx = 0; idx < normalizedSlots.length; idx++) {
+          const slot = normalizedSlots[idx];
+          const created = await dispatcherApi.createTrip({
+            order_id: order.id,
+            order_code: order.order_code || order.order_id || orderCode,
+            allocation_type: "INTERNAL",
+            truck_plate: slot.truck_plate,
+            driver_name: slot.driver_name,
+            driver1_name: slot.driver_name,
+            driver2_name: null,
+            stops: stopsWithLiveEta,
+            planned_start: plannedStart || order?.planned_start_iso || undefined,
+            planned_distance: routeSummary.distanceKm,
+            planned_duration: routeSummary.durationMins,
+            allow_multi_truck_split: idx > 0,
+            split_slot_index: idx + 1,
+            split_slot_total: normalizedSlots.length,
+          });
+          createdTrips.push(created);
+        }
+
+        const codes = createdTrips.map((t) => t?.trip_code).filter(Boolean).join(", ");
+        message.success(
+          `Đã phân bổ đủ ${normalizedSlots.length} xe & ${normalizedSlots.length} tài xế cho đơn ${orderCode} (${codes})!`,
+        );
+        const firstTrip = createdTrips[0] || {};
+        onAssignSuccess?.({
+          ...order,
+          ...firstTrip,
+          trip_id: firstTrip?.id || firstTrip?.trip_id,
+          order_id: order.id || order.order_id,
+          order_code: orderCode,
+          allocation_type: "INTERNAL",
+          status: "ASSIGNED",
+          truck: normalizedSlots.map((s) => s.truck_plate).join(", "),
+          driver1: normalizedSlots.map((s) => s.driver_name).join(", "),
+          stops: stopsWithLiveEta,
+          distanceKm: routeSummary.distanceKm,
+          durationMins: routeSummary.durationMins,
+        });
+      } catch (err) {
+        console.warn("handleAssignInternal multi-truck warning:", err.message || err);
+        message.error(err.message || "Lỗi khi phân bổ nhiều xe cho đơn hàng");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const cleanPlate =
       currentFleetItem?.plate ||
       String(selectedTruckPlate || "")
@@ -694,79 +808,243 @@ function TripAssignmentModalContent({
             </div>
 
             {/* Toggle Phương thức vận chuyển */}
-            <div className="flex items-center gap-4 text-xs">
-              <span className="font-semibold text-gray-700">
-                Phương thức vận chuyển *
-              </span>
-              <div className="inline-flex rounded border border-gray-300 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setTransportMode("INTERNAL")}
-                  className={`px-4 py-1.5 text-xs font-semibold transition ${
-                    transportMode === "INTERNAL"
-                      ? "bg-blue-900 text-white font-bold"
-                      : "bg-white text-gray-700 hover:bg-gray-50"
-                  }`}
-                >
-                  Đội xe nội bộ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTransportMode("VENDOR")}
-                  className={`px-4 py-1.5 text-xs font-semibold border-l border-gray-300 transition ${
-                    transportMode === "VENDOR"
-                      ? "bg-blue-900 text-white font-bold"
-                      : "bg-white text-gray-700 hover:bg-gray-50"
-                  }`}
-                >
-                  Nhà xe đối tác
-                </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-4">
+                <span className="font-semibold text-gray-700">
+                  Phương thức vận chuyển *
+                </span>
+                <div className="inline-flex rounded border border-gray-300 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setTransportMode("INTERNAL")}
+                    className={`px-4 py-1.5 text-xs font-semibold transition ${
+                      transportMode === "INTERNAL"
+                        ? "bg-blue-900 text-white font-bold"
+                        : "bg-white text-gray-700 hover:bg-gray-50"
+                    }`}
+                  >
+                    Đội xe nội bộ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTransportMode("VENDOR")}
+                    className={`px-4 py-1.5 text-xs font-semibold border-l border-gray-300 transition ${
+                      transportMode === "VENDOR"
+                        ? "bg-blue-900 text-white font-bold"
+                        : "bg-white text-gray-700 hover:bg-gray-50"
+                    }`}
+                  >
+                    Nhà xe đối tác
+                  </button>
+                </div>
               </div>
+              {transportMode === "INTERNAL" && !incidentContext && (
+                <Button
+                  size="small"
+                  type="dashed"
+                  onClick={handleAddTripSplitVehicle}
+                  disabled={manualSplitVehicles.length >= 10}
+                  className="text-xs font-bold text-indigo-700 border-indigo-300 hover:border-indigo-500"
+                >
+                  + Thêm xe tách chuyến
+                </Button>
+              )}
             </div>
 
             {/* Khi chọn Đội xe nội bộ */}
             {transportMode === "INTERNAL" && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 <div className="lg:col-span-7 space-y-3.5">
-                  <TripAssignmentFleetConfig
-                    order={order}
-                    orderCode={orderCode}
-                    customerName={customerName}
-                    actualWeight={actualWeight}
-                    chargeableWeight={chargeableWeight}
-                    cargoVolume={cargoVolume}
-                    plannedStart={plannedStart}
-                    routeSummary={routeSummary}
-                    vehicleAnalysis={vehicleAnalysis}
-                    transportMode={transportMode}
-                    setTransportMode={setTransportMode}
-                    multiDropMode={multiDropMode}
-                    handleChangeMultiDropMode={handleChangeMultiDropMode}
-                    stops={stops}
-                    selectedTruckPlate={selectedTruckPlate}
-                    setSelectedTruckPlate={setSelectedTruckPlate}
-                    selectedTruckSpec={selectedTruckSpec}
-                    INTERNAL_FLEET_OPTIONS={filteredFleetOptions}
-                    trucks={trucks.filter((t) => {
-                      const spec =
-                        getVehicleSpecByKey(agreedVehicleSpecKey) ||
-                        VEHICLE_SPECS[2];
-                      return (
-                        Math.abs(
-                          (t.payload_kg || t.allowed_payload || 0) -
-                            spec.maxPayloadKg,
-                        ) < 100
-                      );
-                    })}
-                    driverCount={driverCount}
-                    setDriverCount={setDriverCount}
-                    totalTripHours={totalTripHours}
-                    selectedDriver1={selectedDriver1}
-                    setSelectedDriver1={setSelectedDriver1}
-                    selectedDriver2={selectedDriver2}
-                    setSelectedDriver2={setSelectedDriver2}
-                    drivers={drivers}
-                  />
+                  {isMultiTruckSplitOrder ? (
+                    <div className="p-4 bg-indigo-50/70 rounded-xl border-2 border-indigo-200 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-indigo-950 text-sm">
+                            Phân bổ {splitVehicleKeys.length} xe &amp; {splitVehicleKeys.length} tài xế cho đơn {orderCode}
+                          </div>
+                          <div className="text-[11px] text-indigo-700 mt-0.5">
+                            Thứ tự ưu tiên: xếp đầy xe lớn nhất trước → phần dư sang xe tiếp theo (giữ nguyên 1 đơn hàng duy nhất).
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Tag color="indigo" className="m-0 font-bold">
+                            {splitVehicleKeys.length} xe tách chuyến
+                          </Tag>
+                          <Button
+                            size="small"
+                            danger
+                            type="text"
+                            onClick={() => handleRemoveTripSplitVehicle(splitVehicleKeys.length - 1)}
+                            className="text-[11px] font-semibold px-1.5"
+                          >
+                            Bớt 1 xe
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {splitVehicleKeys.map((vehKey, idx) => {
+                          const slotSpec = getVehicleSpecByKey(vehKey) || VEHICLE_SPECS[1];
+                          const currentSlot = splitSlotAssignments[idx] || {};
+                          const chosenOtherPlates = new Set(
+                            splitSlotAssignments
+                              .filter((_, i) => i !== idx)
+                              .map((s) => s?.truck_plate)
+                              .filter(Boolean),
+                          );
+                          const chosenOtherDrivers = new Set(
+                            splitSlotAssignments
+                              .filter((_, i) => i !== idx)
+                              .map((s) => s?.driver_name)
+                              .filter(Boolean),
+                          );
+                          const selectableTrucks = trucks.filter(
+                            (t) =>
+                              !chosenOtherPlates.has(t.plate) &&
+                              Math.abs((t.payload_kg || t.allowed_payload || 0) - slotSpec.maxPayloadKg) < 200,
+                          );
+                          const selectableDrivers = drivers.filter(
+                            (d) => !chosenOtherDrivers.has(d.name),
+                          );
+
+                          return (
+                            <div
+                              key={idx}
+                              className="p-3 bg-white rounded-xl border border-indigo-200 space-y-2"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-indigo-900">
+                                  Xe #{idx + 1}: {slotSpec.label}
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  {slotSpec.boxDimText} · Tải tối đa {slotSpec.maxPayloadKg.toLocaleString("vi-VN")} kg
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <span className="text-[11px] font-semibold text-slate-600 block mb-1">
+                                    Biển số xe #{idx + 1} *
+                                  </span>
+                                  <Select
+                                    className="w-full text-xs"
+                                    placeholder={
+                                      selectableTrucks.length > 0
+                                        ? `Chọn ${slotSpec.shortLabel}...`
+                                        : `Hết ${slotSpec.shortLabel} trống`
+                                    }
+                                    notFoundContent={`Không còn ${slotSpec.shortLabel} khả dụng trong đội xe nội bộ`}
+                                    value={currentSlot.truck_plate}
+                                    onChange={(val) =>
+                                      setSplitSlotAssignments((prev) => {
+                                        const next = [...prev];
+                                        next[idx] = { ...(next[idx] || {}), truck_plate: val };
+                                        return next;
+                                      })
+                                    }
+                                    options={selectableTrucks.map((t) => {
+                                      const rawSt = String(t.status || "").toUpperCase();
+                                      const isMaint = rawSt === "MAINTENANCE" || rawSt === "INACTIVE";
+                                      const activeWin = Array.isArray(t.active_trip_windows) ? t.active_trip_windows[0] : null;
+                                      const isBusy =
+                                        Boolean(activeWin) ||
+                                        ["ON TRIP", "ON_TRIP", "IN_TRANSIT", "IN_PROGRESS", "IN_USE"].includes(rawSt);
+                                      const suffix = isMaint
+                                        ? " · Bảo dưỡng/Ngưng"
+                                        : isBusy
+                                          ? ` · Đang chạy${activeWin?.trip_code ? ` (${activeWin.trip_code})` : ""}`
+                                          : "";
+                                      return {
+                                        value: t.plate,
+                                        disabled: isMaint || isBusy,
+                                        label: `${t.plate} (${t.model || slotSpec.shortLabel} · ${Number(t.payload_kg || t.allowed_payload || 0).toLocaleString("vi-VN")} kg)${suffix}`,
+                                      };
+                                    })}
+                                  />
+                                </div>
+                                <div>
+                                  <span className="text-[11px] font-semibold text-slate-600 block mb-1">
+                                    Tài xế xe #{idx + 1} *
+                                  </span>
+                                  <Select
+                                    className="w-full text-xs"
+                                    placeholder="Chọn tài xế rảnh..."
+                                    value={currentSlot.driver_name}
+                                    onChange={(val) =>
+                                      setSplitSlotAssignments((prev) => {
+                                        const next = [...prev];
+                                        next[idx] = { ...(next[idx] || {}), driver_name: val };
+                                        return next;
+                                      })
+                                    }
+                                    options={selectableDrivers.map((d) => {
+                                      const rawSt = String(d.status || "").toUpperCase();
+                                      const isLeave =
+                                        ["LEAVE", "RESTING", "INACTIVE", "SUSPENDED"].includes(rawSt) ||
+                                        d.is_on_leave_today;
+                                      const activeWin = Array.isArray(d.active_trip_windows) ? d.active_trip_windows[0] : null;
+                                      const isBusy =
+                                        Boolean(activeWin) ||
+                                        ["ON_TRIP", "ON_DUTY", "ON TRIP"].includes(rawSt);
+                                      const suffix = isLeave
+                                        ? " · Nghỉ/Không khả dụng"
+                                        : isBusy
+                                          ? ` · Đang chạy${activeWin?.trip_code ? ` (${activeWin.trip_code})` : ""}`
+                                          : "";
+                                      return {
+                                        value: d.name,
+                                        disabled: isLeave || isBusy,
+                                        label: `${d.name}${d.license_class ? ` (Bằng ${d.license_class})` : ""}${suffix}`,
+                                      };
+                                    })}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <TripAssignmentFleetConfig
+                      order={order}
+                      orderCode={orderCode}
+                      customerName={customerName}
+                      actualWeight={actualWeight}
+                      chargeableWeight={chargeableWeight}
+                      cargoVolume={cargoVolume}
+                      plannedStart={plannedStart}
+                      routeSummary={routeSummary}
+                      vehicleAnalysis={vehicleAnalysis}
+                      transportMode={transportMode}
+                      setTransportMode={setTransportMode}
+                      multiDropMode={multiDropMode}
+                      handleChangeMultiDropMode={handleChangeMultiDropMode}
+                      stops={stops}
+                      selectedTruckPlate={selectedTruckPlate}
+                      setSelectedTruckPlate={setSelectedTruckPlate}
+                      selectedTruckSpec={selectedTruckSpec}
+                      INTERNAL_FLEET_OPTIONS={filteredFleetOptions}
+                      trucks={trucks.filter((t) => {
+                        const spec =
+                          getVehicleSpecByKey(agreedVehicleSpecKey) ||
+                          VEHICLE_SPECS[2];
+                        return (
+                          Math.abs(
+                            (t.payload_kg || t.allowed_payload || 0) -
+                              spec.maxPayloadKg,
+                          ) < 100
+                        );
+                      })}
+                      driverCount={driverCount}
+                      setDriverCount={setDriverCount}
+                      totalTripHours={totalTripHours}
+                      selectedDriver1={selectedDriver1}
+                      setSelectedDriver1={setSelectedDriver1}
+                      selectedDriver2={selectedDriver2}
+                      setSelectedDriver2={setSelectedDriver2}
+                      drivers={drivers}
+                    />
+                  )}
 
                   <TripAssignmentStopsList
                     stops={stopsWithLiveEta}
@@ -932,8 +1210,32 @@ function TripAssignmentModalContent({
           total_weight: actualWeight || chargeableWeight,
           orders_count: 1,
           total_volume: cargoVolume,
-          order: order,
-          orders: [order],
+          order: isMultiTruckSplitOrder
+            ? {
+                ...order,
+                request_split_trucks: true,
+                split_details: {
+                  ...(order.split_details || order.web_workflow?.split_details || {}),
+                  split_count: splitVehicleKeys.length,
+                  vehicle_target: splitVehicleKeys[0],
+                  split_vehicles: splitVehicleKeys,
+                },
+              }
+            : order,
+          orders: [
+            isMultiTruckSplitOrder
+              ? {
+                  ...order,
+                  request_split_trucks: true,
+                  split_details: {
+                    ...(order.split_details || order.web_workflow?.split_details || {}),
+                    split_count: splitVehicleKeys.length,
+                    vehicle_target: splitVehicleKeys[0],
+                    split_vehicles: splitVehicleKeys,
+                  },
+                }
+              : order,
+          ],
           assignment_stops: stops,
           is_multi_drop: multiDropMode === "MULTI_POINTS",
         }}

@@ -1,4 +1,4 @@
-const { nodemailer, escapeHtml, getTransporter } = require('./emailTransporter');
+const { nodemailer, escapeHtml, getTransporter, getSystemEmail, getFromAddress } = require('./emailTransporter');
 
 const sendOrderPriceConfirmationEmail = async ({
   customerEmail,
@@ -143,12 +143,12 @@ const sendOrderPriceConfirmationEmail = async ({
           </div>
           
           <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 20px;">
-            Link xác nhận trực tiếp: <br/>
+            Đường dẫn xác nhận trực tiếp: <br/>
             <a href="${confirmUrl}" style="color: #6366f1; word-break: break-all;">${confirmUrl}</a>
           </p>
         </div>
         <div class="footer">
-          <p>Đường dây nóng Điều phối: 1900 6868 | Thư điện tử: dispatch@nexlog.vn</p>
+          <p>Đường dây nóng Điều phối: 1900 6868 | Thư điện tử: ${escapeHtml(getSystemEmail())}</p>
           <p>Bản quyền thuộc về Công ty TNHH Vận tải &amp; Logistics Hàng không ALS — Hệ thống Điều vận NEXLOG.</p>
         </div>
       </div>
@@ -157,7 +157,7 @@ const sendOrderPriceConfirmationEmail = async ({
   `;
 
   try {
-    const fromAddress = process.env.SMTP_FROM || `NEXLOG Logistics <${process.env.SMTP_USER || 'no-reply@nexlog.vn'}>`;
+    const fromAddress = getFromAddress('NEXLOG Logistics');
     const info = await mailTransporter.sendMail({
       from: fromAddress,
       to: customerEmail || 'khachhang@example.com',
@@ -236,7 +236,7 @@ const sendDocumentRejectionEmail = async ({
           </div>
 
           <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 16px;">
-            Link cập nhật chứng từ trực tiếp:<br/>
+            Đường dẫn cập nhật chứng từ trực tiếp:<br/>
             <a href="${reuploadUrl}" style="color: #dc2626; word-break: break-all;">${reuploadUrl}</a>
           </p>
         </div>
@@ -249,7 +249,7 @@ const sendDocumentRejectionEmail = async ({
   `;
 
   try {
-    const fromAddress = process.env.SMTP_FROM || `NEXLOG Logistics <${process.env.SMTP_USER || 'no-reply@nexlog.vn'}>`;
+    const fromAddress = getFromAddress('NEXLOG Logistics');
     const info = await mailTransporter.sendMail({
       from: fromAddress,
       to: customerEmail || 'khachhang@example.com',
@@ -329,7 +329,7 @@ const sendContractSigningEmail = async ({
   `;
 
   try {
-    const fromAddress = process.env.SMTP_FROM || `NEXLOG Logistics <${process.env.SMTP_USER || 'contracts@nexlog.vn'}>`;
+    const fromAddress = getFromAddress('NEXLOG Logistics');
     const info = await mailTransporter.sendMail({
       from: fromAddress,
       to: customerEmail || 'khachhang@example.com',
@@ -359,7 +359,7 @@ const sendPasswordResetEmail = async ({
   ttlMinutes = 30
 }) => {
   const mailTransporter = await getTransporter();
-  const fromAddress = process.env.SMTP_FROM || `NEXLOG Logistics <${process.env.SMTP_USER || 'no-reply@nexlog.vn'}>`;
+  const fromAddress = getFromAddress('NEXLOG Logistics');
 
   const info = await mailTransporter.sendMail({
     from: fromAddress,
@@ -490,7 +490,7 @@ const sendContractToCustomerEmail = async ({
   `;
 
   try {
-    const fromAddress = process.env.SMTP_FROM || `ALS NEXLOG Logistics <${process.env.SMTP_USER || 'dispatch@nexlog.vn'}>`;
+    const fromAddress = getFromAddress('ALS NEXLOG Logistics');
     
     const mailOptions = {
       from: fromAddress,
@@ -535,7 +535,7 @@ const sendOrderCancellationEmail = async ({
   if (!customerEmail) return { success: false, skipped: true };
   try {
     const mailTransporter = await getTransporter();
-    const fromAddress = process.env.SMTP_FROM || `NEXLOG Logistics <${process.env.SMTP_USER || 'support@nexlog.vn'}>`;
+    const fromAddress = getFromAddress('NEXLOG Logistics');
     const feeFormatted = Number(cancellationFee || 0).toLocaleString('vi-VN');
     const htmlContent = `
       <!DOCTYPE html>
@@ -585,7 +585,7 @@ const sendConsultationReceivedEmail = async ({
   const mailTransporter = await getTransporter();
   const safe = (v) => escapeHtml(String(v ?? ''));
   const directionLabel =
-    shippingDirection === 'EXPORT' ? 'Hàng xuất (Export)' : 'Hàng nhập (Import)';
+    shippingDirection === 'EXPORT' ? 'Hàng xuất khẩu' : 'Hàng nhập khẩu';
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -629,7 +629,7 @@ const sendConsultationReceivedEmail = async ({
 
           <div class="note-box">
             Điều phối viên NEXLOG sẽ liên hệ Quý khách qua số điện thoại <b>${safe(customerPhone)}</b> để tư vấn lộ trình và báo giá cước.
-            Sau khi chốt giá, Quý khách sẽ nhận được email xác nhận kèm đường link bảo mật để theo dõi đơn hàng.
+            Sau khi chốt giá, Quý khách sẽ nhận được email xác nhận kèm đường dẫn bảo mật để theo dõi đơn hàng.
           </div>
 
           <p style="font-size: 12px; color: #94a3b8; margin-top: 18px;">
@@ -646,7 +646,7 @@ const sendConsultationReceivedEmail = async ({
   `;
 
   try {
-    const fromAddress = process.env.SMTP_FROM || `NEXLOG Logistics <${process.env.SMTP_USER || 'no-reply@nexlog.vn'}>`;
+    const fromAddress = getFromAddress('NEXLOG Logistics');
     const info = await mailTransporter.sendMail({
       from: fromAddress,
       to: customerEmail,
@@ -750,7 +750,7 @@ const sendExtraFeeNotificationEmail = async ({
   `;
 
   try {
-    const fromAddress = process.env.SMTP_FROM || `ALS NEXLOG Logistics <${process.env.SMTP_USER || 'dispatch@nexlog.vn'}>`;
+    const fromAddress = getFromAddress('ALS NEXLOG Logistics');
     const info = await mailTransporter.sendMail({
       from: fromAddress,
       to: customerEmail,

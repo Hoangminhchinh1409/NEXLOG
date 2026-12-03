@@ -12,6 +12,7 @@ const {
   mapOrderSummaryAliases,
   mapIncidentRelations
 } = require('./incidentHelper');
+const { parseSurveyReportField } = require('../../utils/surveyReportHelper');
 
 const getClaims = async (req, res) => {
   try {
@@ -55,26 +56,6 @@ const getClaims = async (req, res) => {
   }
 };
 
-const decideClaim = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const managerId = req.user?.id || 1;
-    const { claim, email_result, code } = await claimService.decideClaim(id, req.body, managerId);
-    const isNeedInfo = claim.status === 'NEED_INFO';
-    const isApprove = claim.status === 'APPROVED';
-    const msg = isNeedInfo
-      ? `Đã chuyển hồ sơ ${claim.claim_code} sang trạng thái Cần bổ sung thông tin (MSG63).`
-      : isApprove
-      ? `Đã phê duyệt bồi thường ${Number(claim.approved_amount || 0).toLocaleString('vi-VN')} đ${email_result?.sent ? ` và gửi email tới ${email_result.customer_email}` : ''} — Chờ Điều phối viên gọi điện khách hàng.`
-      : `Đã từ chối yêu cầu bồi thường${email_result?.sent ? ` và gửi email tới ${email_result.customer_email}` : ''} — Chờ Điều phối viên gọi điện thông báo khách hàng.`;
-
-    return res.json({ message: msg, ...(code ? { code } : {}), claim, email_result });
-  } catch (error) {
-    console.error('decideClaim Error:', error);
-    return res.status(error.statusCode || 500).json({ message: error.message || 'Lỗi khi xử lý yêu cầu bồi thường', error: error.message });
-  }
-};
-
 const sendIncidentDecisionEmail = async (req, res) => {
   try {
     const { id } = req.params;
@@ -90,6 +71,7 @@ const sendIncidentDecisionEmail = async (req, res) => {
       goods_handling_method,
       contract_clause_ref,
       survey_org_report,
+      survey_report_file_url,
       resolution_note,
       rejection_reason,
       contact_hotline
@@ -111,29 +93,28 @@ const sendIncidentDecisionEmail = async (req, res) => {
     }
     const incident = mapIncidentRelations(rawIncident);
 
+    // Đơn của khách nhận email: đơn trong claim của sự cố; chưa có claim thì xác định từ điểm dừng / chuyến 1 đơn.
+    // Không lấy "đơn đầu tiên trên chuyến" vì chuyến gom nhiều đơn sẽ gửi nhầm khách.
+    const latestClaim = (rawIncident.compensation_claims || [])[0] || null;
+    const targetOrderId = latestClaim?.order_id
+      || (await claimService.resolveIncidentOrderId(rawIncident)).orderId;
+
     let orderForEmail = null;
-    if (incident.trip_id) {
-      const stop = await prisma.trip_stops.findFirst({
-        where: {
-          trip_id: BigInt(incident.trip_id),
-          order_id: { not: null }
-        },
+    if (targetOrderId) {
+      const ord = await prisma.orders.findUnique({
+        where: { id: BigInt(targetOrderId) },
         select: {
-          orders: {
-            select: {
-              id: true,
-              order_code: true,
-              agreed_price: true,
-              tracking_token: true,
-              receiver_name: true,
-              order_notes: true,
-              customers: { select: { company_name: true, contact_person: true, email: true, phone: true } },
-              order_cargos: { select: { cargo_name: true, quantity: true, unit: true, actual_weight_kg: true, declared_value: true } }
-            }
-          }
+          id: true,
+          order_code: true,
+          agreed_price: true,
+          tracking_token: true,
+          receiver_name: true,
+          order_notes: true,
+          customers: { select: { company_name: true, contact_person: true, email: true, phone: true } },
+          order_cargos: { select: { cargo_name: true, quantity: true, unit: true, actual_weight_kg: true, declared_value: true } }
         }
       });
-      orderForEmail = stop?.orders ? mapOrderSummaryAliases(stop.orders) : null;
+      orderForEmail = ord ? mapOrderSummaryAliases(ord) : null;
     }
 
     const meta = orderForEmail ? parseOrderMeta(orderForEmail) : {};
@@ -189,6 +170,10 @@ const sendIncidentDecisionEmail = async (req, res) => {
     );
     const finalDamagePct = damage_percentage ?? incident.damage_percentage ?? 0;
 
+    const parsedClaimSurvey = parseSurveyReportField(claim?.assessment_result);
+    const resolvedSurveyText = survey_org_report || parsedClaimSurvey.survey_org_report || '';
+    const resolvedSurveyFileUrl = survey_report_file_url || parsedClaimSurvey.survey_report_file_url || '';
+
     let sendRes;
     if (isRejectType) {
       sendRes = await sendIncidentCompensationRejectionEmail({
@@ -204,6 +189,8 @@ const sendIncidentDecisionEmail = async (req, res) => {
         rejectionReason: rejection_reason || incident.rejection_reason || incident.resolution_note,
         rejectionClause: contract_clause_ref || incident.contract_clause_ref || 'Điều 4.2 - Miễn trừ trách nhiệm theo Hợp đồng',
         resolutionNote: resolution_note || incident.resolution_note,
+        surveyOrgReport: resolvedSurveyText,
+        surveyReportFileUrl: resolvedSurveyFileUrl,
         contactHotline: contact_hotline || incident.contact_hotline || '1900 1234',
         trackingUrl
       });
@@ -224,7 +211,8 @@ const sendIncidentDecisionEmail = async (req, res) => {
         goodsHandlingMethod: goods_handling_method || incident.goods_handling_method || 'CUSTOMER_RETAIN',
         contractClauseRef: contract_clause_ref || incident.contract_clause_ref || 'Điều 8.2 - Bồi thường thiệt hại hàng hóa',
         resolutionNote: resolution_note || incident.resolution_note,
-        surveyOrgReport: survey_org_report || '',
+        surveyOrgReport: resolvedSurveyText,
+        surveyReportFileUrl: resolvedSurveyFileUrl,
         contactHotline: contact_hotline || incident.contact_hotline || '1900 1234',
         trackingUrl
       });
@@ -288,17 +276,10 @@ const sendIncidentDecisionEmail = async (req, res) => {
 };
 
 const createDispatcherClaim = async (req, res) => {
-  try {
-    const userId = req.user?.id || 1;
-    const claim = await claimService.createDispatcherClaim(req.body, userId);
-    return res.status(201).json({
-      message: `Đã tạo yêu cầu bồi thường ${claim.claim_code} và gửi thông báo tới Quản lý.`,
-      claim
-    });
-  } catch (err) {
-    console.error('createDispatcherClaim error:', err);
-    return res.status(err.statusCode || 400).json({ message: err.message || 'Lỗi tạo yêu cầu bồi thường', error: err.message });
-  }
+  return res.status(403).json({
+    message:
+      'Theo quy trình BF-04, Điều phối viên không được phép tự tạo yêu cầu bồi thường. Chỉ khách hàng tạo khiếu nại từ trang tra cứu đơn hàng; Điều phối viên chỉ chuyển tiếp sự cố/khiếu nại lên Quản lý.'
+  });
 };
 
 const getClaimById = async (req, res) => {
@@ -317,7 +298,7 @@ const recordDispatcherClaimCall = async (req, res) => {
     const dispatcherId = req.user?.id || 1;
     const claim = await claimService.recordDispatcherCall(id, req.body, dispatcherId);
     const msg = claim.status === 'CLOSED_REJECTED'
-      ? `Đã ghi nhận cuộc gọi thông báo từ chối cho khách và đóng hồ sơ ${claim.claim_code} (CLOSED_REJECTED).`
+      ? `Đã ghi nhận cuộc gọi thông báo từ chối cho khách và đóng hồ sơ ${claim.claim_code}.`
       : `Đã ghi nhận cuộc gọi với khách hàng cho ${claim.claim_code} — Quản lý có thể tiến hành ghi nhận thanh toán.`;
     return res.json({ message: msg, claim });
   } catch (error) {
@@ -326,28 +307,10 @@ const recordDispatcherClaimCall = async (req, res) => {
   }
 };
 
-const recordManagerClaimPayment = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const managerId = req.user?.id || 1;
-    const { claim, email_result } = await claimService.recordManagerPayment(id, req.body, managerId);
-    return res.json({
-      message: `Đã ghi nhận thanh toán bồi thường ${claim.claim_code} (Mã GD: ${claim.transaction_code})${email_result?.sent ? ` và gửi email tới ${email_result.customer_email}` : ''}. Chờ khách hàng xác nhận nhận tiền (tự đóng sau 7 ngày).`,
-      claim,
-      email_result
-    });
-  } catch (error) {
-    console.error('recordManagerClaimPayment Error:', error);
-    return res.status(error.statusCode || 500).json({ message: error.message || 'Lỗi khi ghi nhận thanh toán bồi thường', error: error.message });
-  }
-};
-
 module.exports = {
   createDispatcherClaim,
   getClaims,
   getClaimById,
-  decideClaim,
   recordDispatcherClaimCall,
-  recordManagerClaimPayment,
   sendIncidentDecisionEmail
 };

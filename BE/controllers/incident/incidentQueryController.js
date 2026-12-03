@@ -1,6 +1,7 @@
 const prisma = require('../../config/prisma');
 const { serializePrisma } = require('../../utils/prismaHelper');
 const incidentService = require('../../services/incidentService');
+const claimService = require('../../services/claimService');
 const { parseOrderMeta } = require('../../services/orderHelperService');
 const {
   INCIDENT_SAFE_SELECT,
@@ -16,6 +17,67 @@ const {
   MANAGER_HANDLED_PRISMA_WHERE
 } = require('../../utils/incidentTypeHelper');
 const { parsePeriodRange } = require('../../services/oversight/managerKpiService');
+const { parseSurveyReportField } = require('../../utils/surveyReportHelper');
+
+const PICKUP_EVIDENCE_TYPES = new Set([
+  'PICKUP', 'CHECKIN', 'CARGOPHOTO', 'CARGO_PHOTO', 'LOADEDCARGO', 'LOADED_CARGO'
+]);
+const SEAL_EVIDENCE_TYPES = new Set([
+  'SEAL', 'TRANSITSEAL', 'TRANSIT_SEAL', 'CUTSEAL', 'CUT_SEAL'
+]);
+const DELIVERY_EVIDENCE_TYPES = new Set([
+  'DELIVERY', 'DAMAGE', 'POD', 'UNLOADED', 'RETURNWAREHOUSE', 'RETURN_WAREHOUSE'
+]);
+
+const summarizeOrderCargos = (rawCargos) => {
+  const cargos = Array.isArray(rawCargos)
+    ? rawCargos.filter(Boolean)
+    : rawCargos
+      ? [rawCargos]
+      : [];
+  if (cargos.length === 0) {
+    return { declared_value: null, cargo_description: null };
+  }
+  const declaredValues = cargos
+    .map((c) => c.declared_value)
+    .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+    .map(Number);
+  const declared_value = declaredValues.length > 0
+    ? declaredValues.reduce((sum, v) => sum + v, 0)
+    : null;
+  const cargo_description = cargos
+    .map(
+      (c) =>
+        `${c.cargo_name || 'Hàng hóa'}${c.quantity ? ` - ${c.quantity} ${c.unit || 'kiện'}` : ''}${c.actual_weight_kg ? ` - ${c.actual_weight_kg} kg` : ''}`
+    )
+    .join('; ');
+  return { declared_value, cargo_description };
+};
+
+const resolveIncidentSourceType = (incident, claim) => {
+  const claimSource = String(claim?.source || '').toUpperCase();
+  if (claimSource === 'CUSTOMER_CLAIM') return 'CUSTOMER_CLAIM';
+  const escReason = String(incident?.escalation_reason || '');
+  const desc = String(incident?.description || '');
+  if (
+    /khách hàng.*(khiếu nại|bồi thường|trang tra cứu)/i.test(escReason) ||
+    /guest claim/i.test(desc)
+  ) {
+    return 'CUSTOMER_CLAIM';
+  }
+  return 'DISPATCHER_ESCALATED';
+};
+
+const resolveIncidentSourceDisplay = (incident, claim) => {
+  if (resolveIncidentSourceType(incident, claim) === 'CUSTOMER_CLAIM') {
+    return 'Khách hàng khiếu nại';
+  }
+  const driverName = incident?.driver?.user?.full_name;
+  if (driverName) {
+    return `Điều phối viên chuyển lên (Tài xế báo cáo: ${driverName})`;
+  }
+  return 'Điều phối viên chuyển lên';
+};
 
 // ==========================================
 // A. DISPATCHER INCIDENT OPERATIONS
@@ -24,6 +86,20 @@ const { parsePeriodRange } = require('../../services/oversight/managerKpiService
 const getAllIncidents = async (req, res) => {
   try {
     const formatted = await incidentService.getAllIncidents();
+    const isDispatcher =
+      Boolean(req.user?.id) &&
+      (Number(req.user.role_id) === 3 || String(req.user.role || '').toUpperCase() === 'DISPATCHER');
+    if (isDispatcher) {
+      const dispatcherId = Number(req.user.id);
+      const scoped = (formatted || []).filter((inc) => {
+        const dispIds = Array.isArray(inc.dispatcher_ids) ? inc.dispatcher_ids.map(Number) : [];
+        if (dispIds.length > 0) {
+          return dispIds.includes(dispatcherId);
+        }
+        return Number(inc.trip_created_by) === dispatcherId;
+      });
+      return res.json({ incidents: scoped });
+    }
     return res.json({ incidents: formatted });
   } catch (err) {
     console.error('getAllIncidents error:', err);
@@ -84,6 +160,13 @@ const getIncidents = async (req, res) => {
       orderBy: { id: 'desc' },
       select: {
         ...INCIDENT_SAFE_SELECT,
+        trip_stops: {
+          select: {
+            id: true,
+            order_id: true,
+            orders: { select: { id: true, order_code: true } }
+          }
+        },
         trips: {
           select: {
             id: true,
@@ -109,11 +192,14 @@ const getIncidents = async (req, res) => {
         compensation_claims: {
           select: {
             id: true,
+            order_id: true,
+            orders: { select: { id: true, order_code: true } },
             amount: true,
             approved_amount: true,
             status: true,
             reason: true,
             evidence: true,
+            assessment_result: true,
             review_comment: true,
             payment_proof_url: true,
             transaction_code: true,
@@ -143,9 +229,17 @@ const getIncidents = async (req, res) => {
           orders: { select: { id: true, order_code: true } }
         }
       });
+      const codesByTrip = {};
       (tripStops || []).forEach((ts) => {
         if (ts.trip_id && ts.orders?.order_code) {
-          orderMapByTrip[Number(ts.trip_id)] = ts.orders.order_code;
+          const tid = Number(ts.trip_id);
+          if (!codesByTrip[tid]) codesByTrip[tid] = new Set();
+          codesByTrip[tid].add(ts.orders.order_code);
+        }
+      });
+      Object.entries(codesByTrip).forEach(([tid, codeSet]) => {
+        if (codeSet.size === 1) {
+          orderMapByTrip[Number(tid)] = [...codeSet][0];
         }
       });
     }
@@ -235,7 +329,11 @@ const getIncidents = async (req, res) => {
       const majorGroup = getIncidentCompensationGroup(i);
       const isMajor = majorGroup !== null || normStatus === 'ESCALATED';
 
-      const orderCode = orderMapByTrip[i.trip_id] || null;
+      const orderCode =
+        claim?.orders?.order_code ||
+        i.trip_stops?.orders?.order_code ||
+        orderMapByTrip[i.trip_id] ||
+        null;
       const activeTruckAssign =
         (i.trip?.trip_trucks || []).find((tt) => !tt.released_time && tt.truck) ||
         i.trip?.trip_trucks?.[0];
@@ -301,6 +399,7 @@ const getIncidents = async (req, res) => {
         damage_percentage: i.damage_percentage ?? approveLog?.changes?.damage_percentage ?? null,
         goods_handling_method: i.goods_handling_method || approveLog?.changes?.goods_handling_method || null,
         contract_clause_ref: i.contract_clause_ref || approveLog?.changes?.contract_clause_ref || rejectLog?.changes?.contract_clause_ref || null,
+        ...parseSurveyReportField(claim?.assessment_result),
         proposed_compensation_amount: Number(i.proposed_compensation_amount || 0),
         approved_compensation_amount: resolvedApprovedAmount,
         rejection_reason: i.rejection_reason || (isCaseRejected ? (rejectLog?.reason || claim?.review_comment || i.resolution_note) : null),
@@ -321,7 +420,10 @@ const getIncidents = async (req, res) => {
         claim_code: claim?.id ? `CLM-${String(claim.id).padStart(4, '0')}` : null,
         claim_amount: claim ? Number(claim.amount || 0) : 0,
         claim_status: claim?.status || null,
-        claim_source: claim?.source || null
+        claim_source: claim?.source || null,
+        claim_review_comment: claim?.review_comment || null,
+        source_type: resolveIncidentSourceType(i, claim),
+        source_display: resolveIncidentSourceDisplay(i, claim)
       };
     });
 
@@ -428,75 +530,97 @@ const getIncidentById = async (req, res) => {
       return res.status(404).json({ message: 'Không tìm thấy thông tin sự cố.' });
     }
 
-    // Lấy thông tin đơn hàng, khách hàng, hàng hóa & hợp đồng
+    const claim = Array.isArray(incident.compensation_claims)
+      ? incident.compensation_claims[0]
+      : incident.compensation_claims;
+
+    // Lấy thông tin đơn hàng, khách hàng, hàng hóa & hợp đồng theo đúng đơn bị ảnh hưởng
+    // (ưu tiên claim.order_id -> trip_stop_id -> chuyến 1 đơn; chuyến gom nhiều đơn không đoán bừa)
     let orderInfo = null;
     let contractInfo = null;
     let pickupPhotos = [];
     let sealPhotos = [];
     let deliveryPhotos = [];
+    let allEvidences = [];
+    let tripStopsDetail = [];
+    let tripIncidentsList = [];
     let sealNumber = null;
     let receiverName = null;
 
-    if (incident.trip_id) {
-      const firstStop = await prisma.trip_stops.findFirst({
-        where: {
-          trip_id: BigInt(incident.trip_id),
-          order_id: { not: null }
-        },
+    let targetOrderId = claim?.order_id ? BigInt(claim.order_id) : null;
+    if (!targetOrderId && incident.trip_id) {
+      const resolvedOrder = await claimService.resolveIncidentOrderId(rawIncident);
+      if (resolvedOrder?.orderId) {
+        targetOrderId = BigInt(resolvedOrder.orderId);
+      }
+    }
+
+    if (targetOrderId) {
+      const orderRow = await prisma.orders.findUnique({
+        where: { id: targetOrderId },
         select: {
-          orders: {
+          id: true,
+          order_code: true,
+          order_type: true,
+          status: true,
+          is_closed: true,
+          document_status: true,
+          agreed_price: true,
+          created_at: true,
+          updated_at: true,
+          ready_for_planning_at: true,
+          customer_id: true,
+          contract_id: true,
+          signed_order_contract_file: true,
+          receiver_name: true,
+          receiver_phone: true,
+          locations_orders_pickup_location_idTolocations: {
+            select: { id: true, name: true, address: true }
+          },
+          locations_orders_delivery_location_idTolocations: {
+            select: { id: true, name: true, address: true }
+          },
+          users_orders_responsible_dispatcher_idTousers: {
+            select: { id: true, full_name: true, username: true, phone: true }
+          },
+          order_status_history: {
+            orderBy: { changed_at: 'asc' },
+            select: { status: true, changed_at: true }
+          },
+          order_notes: true,
+          customers: {
             select: {
               id: true,
-              order_code: true,
-              order_type: true,
-              status: true,
-              agreed_price: true,
-              customer_id: true,
-              contract_id: true,
-              signed_order_contract_file: true,
-              receiver_name: true,
-              receiver_phone: true,
-              locations_orders_pickup_location_idTolocations: {
-                select: { id: true, name: true, address: true }
-              },
-              locations_orders_delivery_location_idTolocations: {
-                select: { id: true, name: true, address: true }
-              },
-              order_notes: true,
-              customers: {
-                select: {
-                  id: true,
-                  company_name: true,
-                  contact_person: true,
-                  phone: true,
-                  email: true,
-                  tax_code: true
-                }
-              },
-              order_cargos: {
-                select: {
-                  cargo_name: true,
-                  quantity: true,
-                  unit: true,
-                  actual_weight_kg: true,
-                  declared_value: true
-                }
-              }
+              company_name: true,
+              contact_person: true,
+              phone: true,
+              email: true,
+              tax_code: true,
+              registered_address: true
+            }
+          },
+          order_cargos: {
+            select: {
+              cargo_name: true,
+              quantity: true,
+              unit: true,
+              actual_weight_kg: true,
+              chargeable_weight_kg: true,
+              length_cm: true,
+              width_cm: true,
+              height_cm: true,
+              declared_value: true
             }
           }
         }
       });
 
-      if (firstStop?.orders) {
-        orderInfo = mapOrderSummaryAliases(firstStop.orders);
-        const firstCargo = Array.isArray(orderInfo.order_cargos)
-          ? orderInfo.order_cargos[0]
-          : orderInfo.order_cargos;
-        if (firstCargo) {
-          orderInfo.declared_value = firstCargo.declared_value !== null && firstCargo.declared_value !== undefined
-            ? Number(firstCargo.declared_value)
-            : null;
-          orderInfo.cargo_description = `${firstCargo.cargo_name || 'Hàng hóa'}${firstCargo.quantity ? ` - ${firstCargo.quantity} ${firstCargo.unit || 'kiện'}` : ''}${firstCargo.actual_weight_kg ? ` - ${firstCargo.actual_weight_kg} kg` : ''}`;
+      if (orderRow) {
+        orderInfo = mapOrderSummaryAliases(orderRow);
+        const cargoSummary = summarizeOrderCargos(orderInfo.order_cargos);
+        orderInfo.declared_value = cargoSummary.declared_value;
+        if (cargoSummary.cargo_description) {
+          orderInfo.cargo_description = cargoSummary.cargo_description;
         }
         const pAddr = orderInfo.pickup_location?.name || orderInfo.pickup_location?.address;
         const dAddr = orderInfo.delivery_location?.name || orderInfo.delivery_location?.address;
@@ -562,10 +686,19 @@ const getIncidentById = async (req, res) => {
       }
     }
 
-    // Lấy bằng chứng ảnh lúc nhận hàng (Pickup), ảnh niêm chì (Seal) và lúc giao hàng (Delivery)
-    if (orderInfo?.id) {
+    // Lấy bằng chứng ảnh lúc nhận hàng (Pickup/CargoPhoto/LoadedCargo), ảnh niêm chì (Seal/TransitSeal/CutSeal) và giao hàng (POD/Unloaded/ReturnWarehouse)
+    const evidenceWhere = orderInfo?.id
+      ? incident.trip_stop_id
+        ? { OR: [{ order_id: BigInt(orderInfo.id) }, { trip_stop_id: BigInt(incident.trip_stop_id), order_id: null }] }
+        : { order_id: BigInt(orderInfo.id) }
+      : incident.trip_stop_id
+        ? { trip_stop_id: BigInt(incident.trip_stop_id) }
+        : null;
+
+    if (evidenceWhere) {
       const rawEvidences = await prisma.delivery_evidences.findMany({
-        where: { order_id: BigInt(orderInfo.id) },
+        where: evidenceWhere,
+        orderBy: { captured_time: 'asc' },
         select: {
           id: true,
           type: true,
@@ -577,19 +710,119 @@ const getIncidentById = async (req, res) => {
       });
       const evidences = serializePrisma(rawEvidences) || [];
 
+      const pushUnique = (list, url) => {
+        if (url && !list.includes(url)) list.push(url);
+      };
+
       (evidences || []).forEach((e) => {
-        const t = (e.type || '').toUpperCase();
+        const t = String(e.type || '').trim().toUpperCase();
         if (e.seal_number && !sealNumber) sealNumber = e.seal_number;
         if (e.receiver_name && !receiverName) receiverName = e.receiver_name;
 
-        if (t === 'SEAL') {
-          if (e.file_link) sealPhotos.push(e.file_link);
-        } else if (t === 'PICKUP' || t === 'CHECKIN') {
-          if (e.file_link) pickupPhotos.push(e.file_link);
-        } else if (t === 'DELIVERY' || t === 'DAMAGE' || t === 'POD') {
-          if (e.file_link) deliveryPhotos.push(e.file_link);
+        let stage = 'OTHER';
+        if (SEAL_EVIDENCE_TYPES.has(t)) {
+          stage = 'SEAL';
+          pushUnique(sealPhotos, e.file_link);
+        } else if (PICKUP_EVIDENCE_TYPES.has(t)) {
+          stage = 'PICKUP';
+          pushUnique(pickupPhotos, e.file_link);
+        } else if (DELIVERY_EVIDENCE_TYPES.has(t)) {
+          stage = 'DELIVERY';
+          pushUnique(deliveryPhotos, e.file_link);
+        }
+
+        if (e.file_link) {
+          allEvidences.push({
+            id: e.id,
+            type: e.type,
+            stage,
+            file_link: e.file_link,
+            seal_number: e.seal_number || null,
+            receiver_name: e.receiver_name || null,
+            captured_time: e.captured_time || null
+          });
         }
       });
+    }
+
+    if (incident.trip_id) {
+      try {
+        const [rawStops, rawTripIncidents] = await Promise.all([
+          prisma.trip_stops.findMany({
+            where: { trip_id: BigInt(incident.trip_id) },
+            orderBy: { sequence: 'asc' },
+            select: {
+              id: true,
+              sequence: true,
+              stop_type: true,
+              status: true,
+              order_id: true,
+              planned_arrival: true,
+              actual_arrival: true,
+              loaded_quantity: true,
+              loaded_weight: true,
+              delivered_quantity: true,
+              delivered_weight: true,
+              locations: { select: { name: true, address: true } }
+            }
+          }),
+          prisma.incidents.findMany({
+            where: { trip_id: BigInt(incident.trip_id) },
+            orderBy: { reported_time: 'asc' },
+            select: {
+              id: true,
+              type: true,
+              status: true,
+              description: true,
+              photos: true,
+              cargo_affected: true,
+              reported_by: true,
+              reported_time: true,
+              escalation_reason: true,
+              resolution_note: true,
+              compensation_claims: { select: { source: true } }
+            }
+          })
+        ]);
+
+        tripStopsDetail = (serializePrisma(rawStops) || []).map((st) => ({
+          id: st.id,
+          sequence: st.sequence,
+          stop_type: st.stop_type,
+          status: st.status,
+          order_id: st.order_id,
+          planned_arrival: st.planned_arrival || null,
+          actual_arrival: st.actual_arrival || null,
+          loaded_quantity: st.loaded_quantity ?? null,
+          loaded_weight: st.loaded_weight != null ? Number(st.loaded_weight) : null,
+          delivered_quantity: st.delivered_quantity ?? null,
+          delivered_weight: st.delivered_weight != null ? Number(st.delivered_weight) : null,
+          location_name: st.locations?.name || null,
+          location_address: st.locations?.address || null
+        }));
+
+        // Chỉ đưa vào danh sách sự cố trên chuyến những sự cố thực tế phát sinh do tài xế / vận hành báo cáo (loại bỏ khiếu nại do khách hàng tạo sau giao hàng)
+        tripIncidentsList = (serializePrisma(rawTripIncidents) || [])
+          .filter((ti) => {
+            const firstClaim = Array.isArray(ti.compensation_claims) ? ti.compensation_claims[0] : null;
+            return resolveIncidentSourceType(ti, firstClaim) !== 'CUSTOMER_CLAIM';
+          })
+          .map((ti) => ({
+            id: ti.id,
+            code: `INC-${String(ti.id).padStart(3, '0')}`,
+            type: ti.type,
+            type_display: INCIDENT_TYPE_MAP[ti.type] || ti.type || 'Khác',
+            status: ti.status,
+            description: ti.description || '',
+            cargo_affected: ti.cargo_affected !== undefined ? ti.cargo_affected : null,
+            reported_by: ti.reported_by || null,
+            reported_time: ti.reported_time || null,
+            resolution_note: ti.resolution_note || null,
+            photos: Array.isArray(ti.photos) ? ti.photos.filter(Boolean) : []
+          }));
+      } catch (tripExtraErr) {
+        console.warn('getIncidentById trip_stops/trip_incidents warning:', tripExtraErr.message);
+      }
     }
 
     const activeTruckAssign =
@@ -609,18 +842,46 @@ const getIncidentById = async (req, res) => {
         ? `${Number(incident.incident_lat).toFixed(5)}, ${Number(incident.incident_lng).toFixed(5)}`
         : null);
 
-    // Xử lý ảnh sự cố hiện trường (chỉ trả ảnh thật, không fallback ảnh mẫu)
-    let incidentPhotos = [];
-    if (incident.photos) {
-      if (Array.isArray(incident.photos)) {
-        incidentPhotos = incident.photos.filter(Boolean);
-      } else if (typeof incident.photos === 'string') {
+    // Xử lý ảnh sự cố hiện trường từ tài xế và ảnh bằng chứng từ khách hàng (chỉ trả ảnh thật)
+    const parsePhotoArray = (rawVal) => {
+      if (!rawVal) return [];
+      if (Array.isArray(rawVal)) return rawVal.map((v) => String(v || '').trim()).filter(Boolean);
+      if (typeof rawVal === 'string') {
         try {
-          const parsed = JSON.parse(incident.photos);
-          incidentPhotos = Array.isArray(parsed) ? parsed.filter(Boolean) : [incident.photos];
+          const parsed = JSON.parse(rawVal);
+          return Array.isArray(parsed)
+            ? parsed.map((v) => String(v || '').trim()).filter(Boolean)
+            : [rawVal.trim()].filter(Boolean);
         } catch {
-          incidentPhotos = [incident.photos];
+          return [rawVal.trim()].filter(Boolean);
         }
+      }
+      return [];
+    };
+
+    const incidentPhotos = [...new Set(parsePhotoArray(incident.photos))];
+    const claimEvidencePhotos = [...new Set(parsePhotoArray(claim?.evidence_photos))];
+
+    const compensationEvidencePhotos = [];
+    const seenEvidenceUrls = new Set();
+    for (const url of claimEvidencePhotos) {
+      if (!seenEvidenceUrls.has(url)) {
+        seenEvidenceUrls.add(url);
+        compensationEvidencePhotos.push({
+          url,
+          source: 'CUSTOMER',
+          source_label: 'Khách hàng gửi'
+        });
+      }
+    }
+    for (const url of incidentPhotos) {
+      if (!seenEvidenceUrls.has(url)) {
+        seenEvidenceUrls.add(url);
+        compensationEvidencePhotos.push({
+          url,
+          source: 'DRIVER',
+          source_label: 'Tài xế báo cáo'
+        });
       }
     }
 
@@ -647,10 +908,6 @@ const getIncidentById = async (req, res) => {
         console.warn('getIncidentById trip_events warning:', evErr.message);
       }
     }
-
-    const claim = Array.isArray(incident.compensation_claims)
-      ? incident.compensation_claims[0]
-      : incident.compensation_claims;
 
     // Lấy activity_logs gần nhất để đọc dữ liệu duyệt & giao dịch chi tiền
     let incLogs = [];
@@ -783,7 +1040,12 @@ const getIncidentById = async (req, res) => {
       pickup_photos: pickupPhotos,
       seal_photos: sealPhotos,
       incident_photos: incidentPhotos,
+      claim_evidence_photos: claimEvidencePhotos,
+      compensation_evidence_photos: compensationEvidencePhotos,
       delivery_photos: deliveryPhotos,
+      all_evidences: allEvidences,
+      trip_stops_detail: tripStopsDetail,
+      trip_incidents: tripIncidentsList,
       seal_number: sealNumber,
       receiver_name: receiverName,
       // Metadata GPS hiện trường & Kiểm tra lộ trình
@@ -798,7 +1060,7 @@ const getIncidentById = async (req, res) => {
       damage_percentage: incident.damage_percentage ?? approveLog?.changes?.damage_percentage ?? claim?.damage_percentage ?? null,
       goods_handling_method: incident.goods_handling_method || approveLog?.changes?.goods_handling_method || claim?.outcome || null,
       contract_clause_ref: incident.contract_clause_ref || approveLog?.changes?.contract_clause_ref || rejectLog?.changes?.contract_clause_ref || claim?.contract_clause_ref || null,
-      survey_org_report: claim?.assessment_result || null,
+      ...parseSurveyReportField(claim?.assessment_result),
       proposed_compensation_amount: proposedAmount,
       approved_compensation_amount: approvedAmount,
       rejection_reason: rejectionReason,
@@ -811,6 +1073,12 @@ const getIncidentById = async (req, res) => {
       claim_code: claim?.id ? `CLM-${String(claim.id).padStart(4, '0')}` : null,
       claim_amount: claim ? Number(claim.amount || 0) : 0,
       claim_status: claim?.status || null,
+      claim_source: claim?.source || null,
+      claim_review_comment: claim?.review_comment || null,
+      // Nội dung khách khai + các lần khách bổ sung hồ sơ (mô tả sự cố chỉ giữ 500 ký tự đầu)
+      claim_reason: claim?.reason || null,
+      source_type: resolveIncidentSourceType(incident, claim),
+      source_display: resolveIncidentSourceDisplay(incident, claim),
       called_at: claim?.called_at || null,
       paid_at: claim?.paid_at || null,
       email_sent: Boolean(emailLogRef?.changes?.email_sent),

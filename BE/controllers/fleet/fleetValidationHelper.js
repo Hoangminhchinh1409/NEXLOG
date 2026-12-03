@@ -33,7 +33,10 @@ const createControllerError = (message, statusCode = 400) => {
 const sendSafeError = (res, error, fallbackMessage, logLabel = 'Fleet Controller Error') => {
   const statusCode = Number(error?.statusCode);
   if (statusCode >= 400 && statusCode < 500) {
-    return res.status(statusCode).json({ message: error.message || fallbackMessage });
+    const body = { message: error.message || fallbackMessage };
+    if (error.code) body.code = error.code;
+    if (error.details) body.details = error.details;
+    return res.status(statusCode).json(body);
   }
   console.error(`${logLabel}:`, error);
   return res.status(500).json({ message: fallbackMessage });
@@ -137,7 +140,7 @@ const validateTruckStatusValue = (status) => {
   }
   const normalized = status.trim().toUpperCase();
   if (normalized === 'ON_TRIP') {
-    throw createControllerError('Không thể đặt trạng thái ON_TRIP thủ công. Trạng thái này do hệ thống tự động gán khi điều phối chuyến xe (BR-24).', 400);
+    throw createControllerError('Không thể đặt trạng thái Đang chạy chuyến thủ công. Trạng thái này do hệ thống tự động gán khi điều phối chuyến xe.', 400);
   }
   if (!VALID_TRUCK_STATUSES.includes(normalized)) {
     throw createControllerError('Trạng thái xe không hợp lệ. Chỉ chấp nhận: AVAILABLE, MAINTENANCE, INACTIVE.', 400);

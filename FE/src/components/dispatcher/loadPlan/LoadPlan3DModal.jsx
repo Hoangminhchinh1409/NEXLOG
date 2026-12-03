@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Modal, Button, Tooltip, Tag, Alert, message } from 'antd';
+import { Modal, Button, Tooltip, Tag, Alert, message, theme } from 'antd';
 import {
   Eye,
   EyeOff,
@@ -7,9 +7,12 @@ import {
   Box
 } from 'lucide-react';
 import { calculate3DLoadPlan } from '../../../utils/loadPlanAlgorithm';
+import { sortVehiclesLargestFirst, getVehicleSpecByKey } from '../../../data/dispatcherPresets';
 import { LoadPlanCanvas } from './LoadPlanCanvas';
 
 export default function LoadPlan3DModal({ open, trip, onClose }) {
+  const { token } = theme.useToken();
+  const isDark = token.colorBgElevated === '#0f1d36';
   const [activeView, setActiveView] = useState('3D');
   const [packingMode, setPackingMode] = useState('AUTO');
   const [hiddenStopIds, setHiddenStopIds] = useState([]);
@@ -29,11 +32,70 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
 
   const splitVehiclesList = useMemo(() => {
     const primaryOrd = trip?.order || trip?.orders?.[0] || {};
-    const list = primaryOrd?.split_details?.split_vehicles || primaryOrd?.web_workflow?.split_details?.split_vehicles;
-    return Array.isArray(list) ? list : [];
+    const rawList =
+      primaryOrd?.split_details?.split_vehicles ||
+      primaryOrd?.web_workflow?.split_details?.split_vehicles;
+    if (Array.isArray(rawList) && rawList.length > 0) {
+      // Sắp xếp xe TO HƠN TRƯỚC -> xe NHỎ HƠN SAU
+      return sortVehiclesLargestFirst(rawList);
+    }
+    const splitCnt = Number(
+      trip?.vehicle_count ||
+      primaryOrd?.split_details?.split_count ||
+      primaryOrd?.web_workflow?.split_details?.split_count ||
+      primaryOrd?.split_truck_count ||
+      0
+    );
+    if (splitCnt >= 2) {
+      const targetVeh =
+        primaryOrd?.split_details?.vehicle_target ||
+        primaryOrd?.web_workflow?.split_details?.vehicle_target ||
+        primaryOrd?.vehicle_type_required ||
+        'TRUCK_2.5T';
+      return Array.from({ length: Math.min(10, splitCnt) }, () => targetVeh);
+    }
+    return [];
   }, [trip]);
 
   const activeVehicleKeyOverride = splitVehiclesList[activeVehicleIdx] || null;
+
+  const buildSpecForVehicleKey = (vehKey, fallbackSpec) => {
+    if (!vehKey) return fallbackSpec;
+    const k = String(vehKey).toUpperCase();
+    const mapDims = {
+      'TRUCK_1.25T': { l: 310, w: 160, h: 160, p: 1250, label: 'Xe tải 1.25 tấn' },
+      'TRUCK_1.5T': { l: 340, w: 170, h: 170, p: 1500, label: 'Xe tải 1.5 tấn' },
+      'TRUCK_2.5T': { l: 420, w: 190, h: 190, p: 2500, label: 'Xe tải 2.5 tấn' },
+      'TRUCK_3.5T': { l: 500, w: 205, h: 205, p: 3500, label: 'Xe tải 3.5 tấn' },
+      'TRUCK_5T': { l: 620, w: 220, h: 220, p: 5000, label: 'Xe tải 5 tấn' },
+      'TRUCK_8T': { l: 780, w: 235, h: 240, p: 8000, label: 'Xe tải 8 tấn' },
+      'CONTAINER_20': { l: 590, w: 235, h: 239, p: 20000, label: 'Container 20ft' },
+      'CONTAINER_40': { l: 1200, w: 235, h: 239, p: 38000, label: 'Container 40ft' }
+    };
+    const matched = mapDims[k];
+    if (matched) {
+      return {
+        ...fallbackSpec,
+        length_cm: matched.l,
+        width_cm: matched.w,
+        height_cm: matched.h,
+        max_payload: matched.p,
+        model_label: matched.label
+      };
+    }
+    const preset = getVehicleSpecByKey(vehKey);
+    if (preset) {
+      return {
+        ...fallbackSpec,
+        length_cm: preset.length_cm,
+        width_cm: preset.width_cm,
+        height_cm: preset.height_cm,
+        max_payload: preset.maxPayloadKg,
+        model_label: preset.shortLabel || preset.label
+      };
+    }
+    return fallbackSpec;
+  };
 
   const truckSpec = useMemo(() => {
     // 0. Nếu đơn tách nhiều xe với từng loại xe khác nhau -> áp dụng đúng kích thước thùng của Xe #activeVehicleIdx
@@ -165,45 +227,200 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
     }
     message.info('Đã đặt lại về sơ đồ xếp tự động.');
   };
-  const autoPlan = useMemo(() => {
-    if (!open) return null;
+  // Thuật toán xếp FULL xe trước rồi mới sang xe sau (thứ tự: xe to hơn trước -> xe nhỏ hơn sau)
+  const multiVehiclePlans = useMemo(() => {
+    if (!open) return [];
     const rawOrderList =
       trip?.orders && Array.isArray(trip.orders) && trip.orders.length > 0
         ? trip.orders
         : trip?.order
           ? [trip.order]
           : [];
+
     if (totalVehicleCount <= 1) {
-      return calculate3DLoadPlan(rawOrderList, truckSpec);
+      const singlePlan = calculate3DLoadPlan(rawOrderList, truckSpec);
+      return [{
+        plan: singlePlan,
+        spec: truckSpec,
+        loadedPackages: singlePlan?.summary?.packedPackagesCount || 0,
+        loadedWeightKg: singlePlan?.summary?.totalWeight || 0,
+        label: truckSpec?.model_label || trip?.truck_model || 'Xe 1'
+      }];
     }
-    // Chia đều số kiện & trọng lượng đơn hàng cho từng xe (Xe 1/N .. Xe N/N) để mô phỏng riêng từng thùng xe
-    const slicedOrders = rawOrderList.map((o) => {
-      const totalPkgs = Math.max(1, Number(o.package_count || 1));
-      const basePkgs = Math.floor(totalPkgs / totalVehicleCount);
-      const extraPkg = safeVehicleIdx < (totalPkgs % totalVehicleCount) ? 1 : 0;
-      const slicePkgs = Math.max(1, basePkgs + extraPkg);
-      const ratio = totalPkgs > 0 ? slicePkgs / totalPkgs : 1 / totalVehicleCount;
-      const sliceItems = Array.isArray(o.items)
-        ? o.items.map((it) => {
-            const itCount = Math.max(1, Number(it.package_count || 1));
-            const itBase = Math.floor(itCount / totalVehicleCount);
-            const itExtra = safeVehicleIdx < (itCount % totalVehicleCount) ? 1 : 0;
-            return {
-              ...it,
-              package_count: Math.max(1, itBase + itExtra)
-            };
-          })
-        : o.items;
-      return {
-        ...o,
-        package_count: slicePkgs,
-        weight: Math.round(Number(o.weight || o.actual_weight_kg || 0) * ratio),
-        actual_weight_kg: Math.round(Number(o.actual_weight_kg || o.weight || 0) * ratio),
-        items: sliceItems
+
+    const primaryOrder = rawOrderList[0] || {};
+    let remainingItems =
+      Array.isArray(primaryOrder.items) && primaryOrder.items.length > 0
+        ? primaryOrder.items.map((it, idx) => ({
+            ...it,
+            _itemIdx: idx,
+            package_count: Math.max(1, parseInt(it.package_count, 10) || 1),
+            unit_weight:
+              Number(it.weight) > 0
+                ? Number(it.weight)
+                : Number(primaryOrder.weight || primaryOrder.actual_weight_kg || 0) /
+                  Math.max(1, Number(primaryOrder.package_count || 1))
+          }))
+        : [
+            {
+              _itemIdx: 0,
+              cargo_name: primaryOrder.cargo_name || primaryOrder.cargo_type || 'Hàng hóa',
+              cargo_type: primaryOrder.cargo_type || 'GENERAL',
+              package_count: Math.max(1, parseInt(primaryOrder.package_count, 10) || 1),
+              package_unit: primaryOrder.package_unit || 'Kiện',
+              length_cm: Number(primaryOrder.length_cm) || 80,
+              width_cm: Number(primaryOrder.width_cm) || 60,
+              height_cm: Number(primaryOrder.height_cm) || 60,
+              unit_weight:
+                Number(primaryOrder.weight || primaryOrder.actual_weight_kg || 0) /
+                Math.max(1, parseInt(primaryOrder.package_count, 10) || 1)
+            }
+          ];
+
+    const plans = [];
+
+    for (let vIdx = 0; vIdx < totalVehicleCount; vIdx++) {
+      const vehKey = splitVehiclesList[vIdx] || null;
+      const vehSpec = buildSpecForVehicleKey(vehKey, truckSpec);
+      const maxPayload = Number(vehSpec.max_payload || 2500);
+      const vehLabel =
+        vehSpec.model_label ||
+        (vehKey ? getVehicleSpecByKey(vehKey)?.shortLabel || vehKey : `Xe #${vIdx + 1}`);
+
+      const totalRemainingPkgs = remainingItems.reduce((s, it) => s + it.package_count, 0);
+      if (totalRemainingPkgs <= 0) {
+        const emptyPlan = calculate3DLoadPlan([], vehSpec);
+        plans.push({
+          plan: emptyPlan,
+          spec: vehSpec,
+          loadedPackages: 0,
+          loadedWeightKg: 0,
+          label: vehLabel
+        });
+        continue;
+      }
+
+      const candidateItems = [];
+      const weightDeferredItems = [];
+      let accWeight = 0;
+
+      for (const it of remainingItems) {
+        if (it.package_count <= 0) continue;
+        const unitW = Math.max(0.01, Number(it.unit_weight || 0));
+        const maxByWeight = Math.floor((maxPayload - accWeight) / unitW);
+        const takeCount =
+          vIdx === totalVehicleCount - 1
+            ? it.package_count
+            : Math.max(0, Math.min(it.package_count, maxByWeight));
+        const deferCount = it.package_count - takeCount;
+
+        if (takeCount > 0) {
+          candidateItems.push({ ...it, package_count: takeCount, weight: it.unit_weight });
+          accWeight += takeCount * unitW;
+        }
+        if (deferCount > 0) {
+          weightDeferredItems.push({ ...it, package_count: deferCount });
+        }
+      }
+
+      if (candidateItems.length === 0) {
+        const emptyPlan = calculate3DLoadPlan([], vehSpec);
+        plans.push({
+          plan: emptyPlan,
+          spec: vehSpec,
+          loadedPackages: 0,
+          loadedWeightKg: 0,
+          label: vehLabel
+        });
+        remainingItems = weightDeferredItems;
+        continue;
+      }
+
+      const candidatePkgs = candidateItems.reduce((s, it) => s + it.package_count, 0);
+      const candidateOrder = {
+        ...primaryOrder,
+        package_count: candidatePkgs,
+        weight: Math.round(accWeight),
+        actual_weight_kg: Math.round(accWeight),
+        items: candidateItems
       };
-    });
-    return calculate3DLoadPlan(slicedOrders, truckSpec);
-  }, [open, trip, truckSpec, totalVehicleCount, safeVehicleIdx]);
+
+      const simPlan = calculate3DLoadPlan([candidateOrder], vehSpec);
+      const overflowCount = Array.isArray(simPlan?.overflowBlocks) ? simPlan.overflowBlocks.length : 0;
+
+      if (overflowCount > 0 && vIdx < totalVehicleCount - 1) {
+        let toMove = overflowCount;
+        const keptForThisTruck = [];
+        const movedToNextTruck = [];
+
+        for (let i = candidateItems.length - 1; i >= 0; i--) {
+          const it = candidateItems[i];
+          if (toMove <= 0) {
+            keptForThisTruck.unshift(it);
+          } else if (it.package_count <= toMove) {
+            movedToNextTruck.unshift({ ...it });
+            toMove -= it.package_count;
+          } else {
+            keptForThisTruck.unshift({ ...it, package_count: it.package_count - toMove });
+            movedToNextTruck.unshift({ ...it, package_count: toMove });
+            toMove = 0;
+          }
+        }
+
+        const keptPkgs = keptForThisTruck.reduce((s, it) => s + it.package_count, 0);
+        const keptWeight = Math.round(
+          keptForThisTruck.reduce((s, it) => s + it.package_count * it.unit_weight, 0)
+        );
+        const finalPlan =
+          keptPkgs > 0
+            ? calculate3DLoadPlan(
+                [
+                  {
+                    ...primaryOrder,
+                    package_count: keptPkgs,
+                    weight: keptWeight,
+                    actual_weight_kg: keptWeight,
+                    items: keptForThisTruck
+                  }
+                ],
+                vehSpec
+              )
+            : calculate3DLoadPlan([], vehSpec);
+
+        plans.push({
+          plan: finalPlan,
+          spec: vehSpec,
+          loadedPackages: keptPkgs,
+          loadedWeightKg: keptWeight,
+          label: vehLabel
+        });
+
+        const mergedNext = [...movedToNextTruck];
+        for (const wd of weightDeferredItems) {
+          const existing = mergedNext.find((m) => m._itemIdx === wd._itemIdx);
+          if (existing) {
+            existing.package_count += wd.package_count;
+          } else {
+            mergedNext.push({ ...wd });
+          }
+        }
+        remainingItems = mergedNext;
+      } else {
+        plans.push({
+          plan: simPlan,
+          spec: vehSpec,
+          loadedPackages: candidatePkgs,
+          loadedWeightKg: Math.round(accWeight),
+          label: vehLabel
+        });
+        remainingItems = weightDeferredItems;
+      }
+    }
+
+    return plans;
+  }, [open, trip, truckSpec, totalVehicleCount, splitVehiclesList]);
+
+  const autoPlan = multiVehiclePlans[safeVehicleIdx]?.plan || null;
 
   if (!open) return null;
 
@@ -295,55 +512,59 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
       onCancel={onClose}
       footer={null}
       width={1160}
+      style={{ maxWidth: 'calc(100vw - 16px)', margin: '8px auto' }}
       centered
       closable={false}
-      styles={{ body: { padding: '0px' } }}
+      styles={{ body: { padding: '0px' }, container: { padding: '0px', overflow: 'hidden', borderRadius: '0.5rem' } }}
       className="load-plan-3d-modal"
     >
-      <div className="bg-white rounded-lg overflow-hidden border border-gray-300 font-sans text-gray-800">
+      <div className={`rounded-lg overflow-hidden border font-sans flex flex-col max-h-[88vh] ${isDark ? 'bg-[#0f1d36] border-[#263b63] text-[#eaf1ff]' : 'bg-white border-gray-300 text-gray-800'}`}>
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-gray-200 flex items-center justify-between bg-white">
-          <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight flex items-center gap-2">
-              <Box size={22} className="text-indigo-600" />
-              Xếp hàng 3D – Chuyến {tripCode}
+        <div className={`p-3 sm:p-5 border-b flex items-center justify-between gap-2 shrink-0 ${isDark ? 'bg-[#0f1d36] border-[#1e3358]' : 'bg-white border-gray-200'}`}>
+          <div className="min-w-0">
+            <h2 className={`text-sm sm:text-xl font-bold tracking-tight flex items-center gap-1.5 sm:gap-2 truncate ${isDark ? 'text-white' : 'text-gray-900'}`}>
+              <Box size={18} className={`shrink-0 ${isDark ? 'text-indigo-400' : 'text-indigo-600'}`} />
+              <span className="truncate">Xếp hàng 3D – {tripCode}</span>
             </h2>
-            <p className="text-xs text-gray-500 mt-0.5">
+            <p className={`text-[11px] sm:text-xs mt-0.5 truncate ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
               Thuật toán <b>3D Extreme-Point + LIFO Layer Bin Packing</b>
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {canEditLayout && Object.keys(manualOverrides).length > 0 && (
               <>
-                <Button danger onClick={handleResetAutoLayout} className="h-9 font-semibold rounded">
-                  Đặt lại xếp tự động
+                <Button danger onClick={handleResetAutoLayout} className="h-8 sm:h-9 px-2.5 sm:px-4 text-xs sm:text-sm font-semibold rounded">
+                  Đặt lại
                 </Button>
                 <Button
                   type="primary"
                   onClick={handleSaveCustomLayout}
-                  className="h-9 px-5 font-semibold bg-indigo-600 hover:bg-indigo-700 rounded"
+                  className="h-8 sm:h-9 px-3 sm:px-5 text-xs sm:text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 rounded"
                 >
-                  Lưu sơ đồ 3D
+                  Lưu sơ đồ
                 </Button>
               </>
             )}
             <Button
               onClick={onClose}
-              className="px-6 h-9 font-semibold text-gray-700 border-gray-400 hover:border-gray-600 rounded"
+              className="px-3 sm:px-6 h-8 sm:h-9 text-xs sm:text-sm font-semibold text-gray-700 border-gray-400 hover:border-gray-600 rounded"
             >
               Đóng
             </Button>
           </div>
         </div>
 
-        {/* Thanh chọn từng xe khi đơn tách nhiều xe (N sơ đồ 3D độc lập) */}
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto">
+
+        {/* Thanh chọn từng xe khi đơn tách nhiều xe (Xếp full xe to trước -> xe nhỏ sau) */}
         {totalVehicleCount > 1 && (
           <div className="mx-4 sm:mx-6 mt-3 p-2.5 bg-indigo-50/70 border border-indigo-200 rounded flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-indigo-950">
-              Đơn hàng tách {totalVehicleCount} xe — Chọn xe để xem và chỉnh sửa sơ đồ 3D riêng:
+              Đơn hàng tách {totalVehicleCount} xe (Xếp đầy xe lớn trước → xe nhỏ sau):
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
-              {Array.from({ length: totalVehicleCount }).map((_, idx) => (
+              {multiVehiclePlans.map((vp, idx) => (
                 <button
                   key={idx}
                   type="button"
@@ -357,7 +578,7 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                       : 'bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100'
                   }`}
                 >
-                  Xe {idx + 1}/{totalVehicleCount}
+                  Xe {idx + 1}: {vp.label} ({vp.loadedPackages} kiện · {vp.loadedWeightKg.toLocaleString('vi-VN')} kg)
                 </button>
               ))}
             </div>
@@ -365,7 +586,7 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
         )}
 
         {/* Thông tin chuyến & Thông số */}
-        <div className="mx-4 sm:mx-6 mt-4 p-3 bg-slate-50 border border-gray-300 rounded text-xs text-gray-800 space-y-2">
+        <div className={`mx-4 sm:mx-6 mt-4 p-3 border rounded text-xs space-y-2 ${isDark ? 'bg-[#152544] border-[#263b63] text-slate-200' : 'bg-slate-50 border-gray-300 text-gray-800'}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               Xe <b>{truckPlate}</b> – <b>{truckModel}</b> · <b>{boxDimText}</b> · Tải cho phép <b>{summary.maxPayload?.toLocaleString()} kg</b>
@@ -380,20 +601,20 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
           </div>
 
           {cargoSpecDetails.length > 0 && (
-            <div className="pt-2 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${isDark ? 'border-[#263b63]' : 'border-gray-200'}`}>
               {cargoSpecDetails.map((spec, idx) => (
-                <div key={idx} className="flex flex-wrap items-center gap-3 text-slate-700">
+                <div key={idx} className={`flex flex-wrap items-center gap-3 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
                   <span>
                     📦 Hàng khách khai báo: <b>{spec.cargoName}</b>
                   </span>
                   <span>
-                    · Số lượng: <b className="text-indigo-700">{spec.packageCount} {spec.packageUnit}</b>
+                    · Số lượng: <b className={isDark ? 'text-indigo-300' : 'text-indigo-700'}>{spec.packageCount} {spec.packageUnit}</b>
                   </span>
                   <span>
                     · Số đo khách nhập: <b className="font-mono">{spec.inputDimensionsCm}</b>
                   </span>
                   <span>
-                    · Kích thước mỗi kiện: <b className="font-mono text-emerald-700">{spec.unitDimensionsCm}</b> · {spec.unitWeightKg} kg/kiện
+                    · Kích thước mỗi kiện: <b className={`font-mono ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>{spec.unitDimensionsCm}</b> · {spec.unitWeightKg} kg/kiện
                   </span>
                   <span>
                     · Tổng trọng lượng: <b>{spec.totalWeightKg.toLocaleString()} kg</b>
@@ -426,10 +647,10 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
         )}
 
         {/* Thân chính */}
-        <div className="p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 max-h-[78vh] overflow-y-auto">
-          {/* Danh sách điểm dừng */}
-          <div className="lg:col-span-3 space-y-3">
-            <div className="text-xs font-bold text-gray-700">
+        <div className="p-3 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+          {/* Danh sách điểm dừng (hiển thị dưới canvas trên mobile) */}
+          <div className="order-2 lg:order-1 lg:col-span-3 space-y-3">
+            <div className={`text-xs font-bold ${isDark ? 'text-slate-200' : 'text-gray-700'}`}>
               {stops.length > 1 ? 'Điểm giao hàng': 'Điểm giao hàng duy nhất'}
             </div>
 
@@ -437,14 +658,16 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
               {stops.map((stop) => (
                 <div
                   key={stop.id}
-                  className="p-3 rounded border border-gray-300 bg-white shadow-2xs hover:shadow-xs transition flex items-center justify-between"
+                  className={`p-3 rounded border shadow-2xs hover:shadow-xs transition flex items-center justify-between ${
+                    isDark ? 'bg-[#152544] border-[#263b63]' : 'bg-white border-gray-300'
+                  }`}
                   style={{ borderLeft: `5px solid ${stop.strokeColor}` }}
                 >
                   <div className="min-w-0 pr-2">
-                    <div className="font-bold text-xs text-gray-800 truncate" title={stop.name}>
+                    <div className={`font-bold text-xs truncate ${isDark ? 'text-white' : 'text-gray-800'}`} title={stop.name}>
                       {stop.name}
                     </div>
-                    <div className="text-[11px] text-gray-600 mt-0.5 font-medium">
+                    <div className={`text-[11px] mt-0.5 font-medium ${isDark ? 'text-slate-300' : 'text-gray-600'}`}>
                       <b>{stop.packageCount} kiện</b> · <b>{stop.weight.toLocaleString()} kg</b>
                     </div>
                   </div>
@@ -453,9 +676,9 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                     <button
                       type="button"
                       onClick={() => toggleStopVisibility(stop.id)}
-                      className="p-1 text-gray-400 hover:text-gray-700 transition shrink-0"
+                      className={`p-1 transition shrink-0 ${isDark ? 'text-slate-400 hover:text-white' : 'text-gray-400 hover:text-gray-700'}`}
                     >
-                      {stop.visible ? <Eye size={16} />: <EyeOff size={16} className="text-gray-300" />}
+                      {stop.visible ? <Eye size={16} />: <EyeOff size={16} className={isDark ? 'text-slate-600' : 'text-gray-300'} />}
                     </button>
                   </Tooltip>
                 </div>
@@ -463,10 +686,10 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
             </div>
 
             {/* Danh sách từng kiện hàng */}
-            <div className="pt-2 border-t border-gray-200 space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-bold text-gray-700">
+            <div className={`pt-2 border-t space-y-1.5 ${isDark ? 'border-[#263b63]' : 'border-gray-200'}`}>
+              <div className={`flex items-center justify-between text-xs font-bold ${isDark ? 'text-slate-200' : 'text-gray-700'}`}>
                 <span>Danh sách kiện trên xe · {blocksData.length} kiện</span>
-                <span className="text-[10px] text-gray-400 font-normal">Bấm để xem tọa độ</span>
+                <span className={`text-[10px] font-normal ${isDark ? 'text-slate-400' : 'text-gray-400'}`}>Bấm để xem tọa độ</span>
               </div>
               <div className="max-h-56 overflow-y-auto space-y-1 pr-1">
                 {blocksData.map((b) => {
@@ -480,8 +703,12 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                       onClick={() => setSelectedBlockId(b.id)}
                       className={`p-2 rounded border text-[11px] cursor-pointer transition flex items-center justify-between ${
                         isSel
-                          ? 'bg-indigo-50 border-indigo-500 font-bold text-indigo-950'
-                          : 'bg-gray-50/70 border-gray-200 hover:border-gray-400 text-gray-700'
+                          ? isDark
+                            ? 'bg-indigo-950/80 border-indigo-400 font-bold text-white'
+                            : 'bg-indigo-50 border-indigo-500 font-bold text-indigo-950'
+                          : isDark
+                            ? 'bg-[#152544] border-[#263b63] hover:border-indigo-400/60 text-slate-200'
+                            : 'bg-gray-50/70 border-gray-200 hover:border-gray-400 text-gray-700'
                       }`}
                       style={{ borderLeft: `4px solid ${itemColor}` }}
                     >
@@ -489,7 +716,7 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                         <span className="text-[12px]">{shapeIcon}</span>
                         <span>#{String(b.packageIndex).padStart(2, '0')} · {b.packageUnit || b.cargoName} · Tầng {b.tierLevel}</span>
                       </span>
-                      <span className="font-mono text-[10px] text-gray-600 shrink-0 ml-1">
+                      <span className={`font-mono text-[10px] shrink-0 ml-1 ${isDark ? 'text-slate-400' : 'text-gray-600'}`}>
                         {b.dx}×{b.dy}×{b.dz}cm · {b.weight}
                       </span>
                     </div>
@@ -499,19 +726,21 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
             </div>
           </div>
 
-          {/* Vùng hiển thị 3D */}
-          <div className="lg:col-span-9 space-y-3">
+          {/* Vùng hiển thị 3D (ưu tiên lên trên trên mobile) */}
+          <div className="order-1 lg:order-2 lg:col-span-9 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {['3D', 'Trên', 'Cạnh', 'Trước'].map((view) => (
                   <button
                     key={view}
                     type="button"
                     onClick={() => setActiveView(view)}
-                    className={`px-4 py-1.5 text-xs font-semibold rounded border transition ${
+                    className={`px-2.5 sm:px-4 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold rounded border transition whitespace-nowrap ${
                       activeView === view 
                         ? 'bg-indigo-600 border-indigo-600 text-white font-bold shadow-2xs' 
-                        : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                        : isDark
+                          ? 'bg-[#152544] border-[#263b63] text-slate-200 hover:bg-[#1c3057]'
+                          : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
                     }`}
                   >
                     {view === '3D' ? 'Góc nhìn 3D': `Chiếu ${view}`}
@@ -525,7 +754,11 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                         setCameraAngle({ yaw: -22, pitch: 26 });
                         if (resetThreeViewRef.current) resetThreeViewRef.current();
                       }}
-                      className="px-2.5 py-1.5 text-xs border border-gray-300 rounded text-gray-600 hover:bg-gray-100 flex items-center gap-1 cursor-pointer"
+                      className={`px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs border rounded flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                        isDark
+                          ? 'bg-[#152544] border-[#263b63] text-slate-300 hover:bg-[#1c3057]'
+                          : 'border-gray-300 text-gray-600 hover:bg-gray-100'
+                      }`}
                     >
                       <RotateCcw size={12} /> Góc chuẩn
                     </button>
@@ -533,15 +766,17 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                 )}
               </div>
 
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded border border-slate-200 text-[11px]">
-                <span className="text-slate-500 px-1.5 font-medium">Quy cách số đo:</span>
+              <div className={`flex flex-wrap items-center gap-1 p-1 rounded border text-[11px] ${
+                isDark ? 'bg-[#152544] border-[#263b63]' : 'bg-slate-100 border-slate-200'
+              }`}>
+                <span className={`px-1.5 font-medium whitespace-nowrap ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Quy cách số đo:</span>
                 <button
                   type="button"
                   onClick={() => setPackingMode('AUTO')}
-                  className={`px-2.5 py-1 rounded font-semibold transition ${
+                  className={`px-2 sm:px-2.5 py-1 rounded font-semibold transition whitespace-nowrap ${
                     packingMode === 'AUTO' || packingMode === 'LOT_SUBDIVIDED'
-                      ? 'bg-white text-indigo-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? isDark ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-white text-indigo-700 shadow-2xs'
+                      : isDark ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   Chia {summary.totalPackagesCount} kiện từ lô
@@ -549,10 +784,10 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                 <button
                   type="button"
                   onClick={() => setPackingMode('SINGLE_LOT_BLOCK')}
-                  className={`px-2.5 py-1 rounded font-semibold transition ${
+                  className={`px-2 sm:px-2.5 py-1 rounded font-semibold transition whitespace-nowrap ${
                     packingMode === 'SINGLE_LOT_BLOCK'
-                      ? 'bg-white text-indigo-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? isDark ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-white text-indigo-700 shadow-2xs'
+                      : isDark ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   Khối nguyên lô
@@ -560,10 +795,10 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                 <button
                   type="button"
                   onClick={() => setPackingMode('PER_PACKAGE')}
-                  className={`px-2.5 py-1 rounded font-semibold transition ${
+                  className={`px-2 sm:px-2.5 py-1 rounded font-semibold transition whitespace-nowrap ${
                     packingMode === 'PER_PACKAGE'
-                      ? 'bg-white text-indigo-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? isDark ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-white text-indigo-700 shadow-2xs'
+                      : isDark ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   Mỗi kiện = DxRxC
@@ -572,8 +807,8 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
             </div>
 
             {/* Khung thùng xe Canvas */}
-            <div className="p-3 bg-white border border-dashed border-gray-400 rounded relative">
-              <div className="w-full bg-slate-50/60 rounded relative overflow-hidden">
+            <div className={`p-3 border border-dashed rounded relative ${isDark ? 'bg-[#0b1730] border-[#263b63]' : 'bg-white border-gray-400'}`}>
+              <div className={`w-full rounded relative overflow-hidden ${isDark ? 'bg-[#0b1730]' : 'bg-slate-50/60'}`}>
                 <LoadPlanCanvas
                   activeView={activeView}
                   truck={truck}
@@ -587,6 +822,7 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
                   setCameraAngle={setCameraAngle}
                   onResetViewRef={resetThreeViewRef}
                   canEditLayout={canEditLayout}
+                  isDark={isDark}
                   onMoveBlock={(blockId, { x, y, z }) => {
                     if (!canEditLayout) return;
                     const target = blocksData.find((b) => b.id === blockId);
@@ -785,6 +1021,7 @@ export default function LoadPlan3DModal({ open, trip, onClose }) {
               </div>
             )}
           </div>
+        </div>
         </div>
       </div>
     </Modal>

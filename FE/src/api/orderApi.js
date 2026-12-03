@@ -94,7 +94,13 @@ export const orderApi = {
           agreed_price: agreedPrice,
           adjustment_reason: adjustmentReason,
           proposed_vehicle_type: extraOptions.proposed_vehicle_type || null,
-          vehicle_analysis_note: extraOptions.vehicle_analysis_note || null
+          vehicle_analysis_note: extraOptions.vehicle_analysis_note || null,
+          ...(extraOptions.request_split_trucks !== undefined
+            ? { request_split_trucks: Boolean(extraOptions.request_split_trucks) }
+            : {}),
+          ...(extraOptions.split_details !== undefined
+            ? { split_details: extraOptions.split_details }
+            : {})
         })
       });
       invalidateOrdersCache();
@@ -203,12 +209,16 @@ export const orderApi = {
   },
 
   // 9. Khách hàng: Lấy chi tiết đơn hàng qua Token bí mật gửi qua Gmail
-  getOrderByToken: async (token, view = 'portal') => {
+  // scope='documents': bản rút gọn cho trang nộp chứng từ (BE bỏ truy vấn sự cố / bồi thường)
+  getOrderByToken: async (token, view = 'portal', { silent = false, scope = '' } = {}) => {
     try {
-      const data = await fetchWithoutAuth(`/orders/customer-view/${encodeURIComponent(token)}?view=${encodeURIComponent(view)}`);
+      const scopeQuery = scope ? `&scope=${encodeURIComponent(scope)}` : '';
+      const data = await fetchWithoutAuth(`/orders/customer-view/${encodeURIComponent(token)}?view=${encodeURIComponent(view)}${scopeQuery}`);
       return data.order;
     } catch (error) {
-      console.error('orderApi.getOrderByToken Error:', error);
+      if (!silent) {
+        console.error('orderApi.getOrderByToken Error:', error);
+      }
       throw error;
     }
   },
@@ -224,6 +234,19 @@ export const orderApi = {
       return { order: data.order };
     } catch (error) {
       console.error('orderApi.publicQuickLookupOrder Error:', error);
+      throw error;
+    }
+  },
+
+  // 9b. Khách hàng: Gửi link trang theo dõi (có ô khiếu nại) về email đã lưu, dùng vé do tra cứu nhanh cấp
+  requestTrackingLinkEmail: async (ticket) => {
+    try {
+      return await fetchWithoutAuth('/orders/public-lookup/tracking-link', {
+        method: 'POST',
+        body: JSON.stringify({ ticket })
+      });
+    } catch (error) {
+      console.error('orderApi.requestTrackingLinkEmail Error:', error);
       throw error;
     }
   },
@@ -280,6 +303,19 @@ export const orderApi = {
       return data;
     } catch (error) {
       console.error('orderApi.confirmGuestClaimPayment Error:', error);
+      throw error;
+    }
+  },
+
+  // Khách bổ sung hồ sơ bồi thường (nội dung + ảnh) khi hồ sơ còn chờ thẩm định
+  supplementGuestClaim: async (token, claimId, payload) => {
+    try {
+      return await fetchWithoutAuth(
+        `/orders/customer-claim/${encodeURIComponent(token)}/${encodeURIComponent(claimId)}/supplement`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      );
+    } catch (error) {
+      console.error('orderApi.supplementGuestClaim Error:', error);
       throw error;
     }
   },

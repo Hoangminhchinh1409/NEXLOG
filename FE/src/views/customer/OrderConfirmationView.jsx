@@ -11,7 +11,9 @@ import {
   ArrowRight,
   Info,
   MessageSquare,
-  Truck
+  Truck,
+  FilePlus2,
+  Lock
 } from 'lucide-react';
 import { orderApi } from '../../../src/api/orderApi';
 import { getVehicleSpecByKey } from '../../../src/data/dispatcherPresets';
@@ -53,10 +55,11 @@ export default function OrderConfirmationView() {
     };
     loadOrder();
 
-    // Polling tự động mỗi 3 giây để cập nhật ngay khi điều phối chốt lại giá / xe
+    // Polling tự động mỗi 8 giây khi tab đang mở để cập nhật khi điều phối chốt lại giá / xe
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const latestData = await orderApi.getOrderByToken(token);
+        const latestData = await orderApi.getOrderByToken(token, 'portal', { silent: true });
         if (latestData) {
           setOrder(prev => {
             if (!prev) return latestData;
@@ -79,7 +82,7 @@ export default function OrderConfirmationView() {
       } catch (e) {
         // bỏ qua lỗi polling ngầm
       }
-    }, 3000);
+    }, 8000);
 
     return () => clearInterval(interval);
   }, [token]);
@@ -129,9 +132,98 @@ export default function OrderConfirmationView() {
     );
   }
 
+  const isCancelledOrClosed =
+    String(order.status || '').toUpperCase() === 'CANCELLED' ||
+    String(order.status || '').toUpperCase() === 'CLOSED' ||
+    Boolean(order.is_closed);
+  const splitChildren = Array.isArray(order.split_into_orders) ? order.split_into_orders : [];
+
+  if (isCancelledOrClosed) {
+    const isSplitParent = splitChildren.length > 0;
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <Card className="max-w-xl w-full shadow-lg rounded-2xl border-0">
+          <Result
+            status={isSplitParent ? 'info' : 'warning'}
+            title={
+              isSplitParent
+                ? `Đơn hàng ${order.order_code} đã được tách thành ${splitChildren.length} đơn con`
+                : `Đơn hàng ${order.order_code} đã hủy hoặc đã đóng`
+            }
+            subTitle={
+              isSplitParent
+                ? 'Theo yêu cầu chia nhiều xe nhỏ, Điều phối viên đã tách đơn này thành các đơn con bên dưới. Vui lòng mở từng đơn con để xác nhận báo giá và nộp chứng từ.'
+                : order.cancellation_reason || 'Đơn hàng này không còn hiệu lực xử lý. Vui lòng liên hệ Điều phối viên NEXLOG nếu cần hỗ trợ.'
+            }
+            extra={
+              <div className="space-y-3 text-left">
+                {isSplitParent && (
+                  <div className="space-y-2">
+                    {splitChildren.map((child, idx) => (
+                      <div
+                        key={child.order_code || idx}
+                        className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200"
+                      >
+                        <div>
+                          <div className="font-mono font-bold text-indigo-800 text-sm">
+                            {child.order_code}
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            {child.vehicle_type ? `Xe: ${child.vehicle_type}` : ''}
+                            {child.weight ? ` • ${Number(child.weight).toLocaleString('vi-VN')} kg` : ''}
+                          </div>
+                        </div>
+                        {child.tracking_token ? (
+                          <div className="flex items-center gap-2">
+                            <Button
+                              type="primary"
+                              size="small"
+                              className="bg-[#4f46e5]"
+                              onClick={() => router.push(`/customer/order-confirmation/${child.tracking_token}`)}
+                            >
+                              Xác nhận báo giá
+                            </Button>
+                            <Button
+                              size="small"
+                              onClick={() => router.push(`/customer/order-documents/${child.tracking_token}`)}
+                            >
+                              Nộp chứng từ
+                            </Button>
+                          </div>
+                        ) : (
+                          <Tag color="default">Chờ điều phối gửi link</Tag>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="text-center pt-2">
+                  <Button onClick={() => router.push('/')}>Về Trang Chủ</Button>
+                </div>
+              </div>
+            }
+          />
+        </Card>
+      </div>
+    );
+  }
+
   const hasDispatcherRequoted =
     Boolean(order.web_workflow?.adjustment_reason) &&
     order.web_workflow?.stage === 'PRICE_AGREED_BY_DISPATCHER';
+
+  const workflowStage = order.web_workflow?.stage;
+  const workflowDocs = Array.isArray(order.web_workflow?.documents) ? order.web_workflow.documents : [];
+  const hasRejectedDocs =
+    workflowStage === 'DOCS_REJECTED' || workflowDocs.some((d) => d.status === 'REJECTED');
+  const isDocsApproved =
+    !hasRejectedDocs &&
+    ['DOCS_APPROVED', 'CONTRACT_SENT', 'CONTRACT_SIGNED'].includes(workflowStage);
+  const isDocsSubmitted =
+    !hasRejectedDocs &&
+    (isDocsApproved ||
+      workflowStage === 'DOCS_UPLOADED' ||
+      workflowDocs.some((d) => d.file && d.file !== 'Chờ tải lên'));
 
   const customerInitialVehicleKey = order.customer_requested_vehicle || order.vehicle_type_required || '2.5T';
   const proposedVehicleKey = order.agreed_vehicle_type || order.proposed_vehicle_type || order.vehicle_type_required || '2.5T';
@@ -298,25 +390,76 @@ export default function OrderConfirmationView() {
         {/* Thông báo nếu đã chốt */}
         {agreedSuccess && (
           <Alert
-            title="Quý khách đã đồng ý chốt Phương án xe và Giá cước thành công!"
+            title={
+              isDocsApproved
+                ? 'Hồ sơ chứng từ đã được Điều phối viên phê duyệt!'
+                : isDocsSubmitted
+                  ? 'Quý khách đã nộp hồ sơ chứng từ thành công!'
+                  : hasRejectedDocs
+                    ? 'Một số chứng từ cần cập nhật lại theo yêu cầu Điều phối viên'
+                    : 'Quý khách đã đồng ý chốt Phương án xe và Giá cước thành công!'
+            }
             description={
               <div className="space-y-2 mt-1 text-xs">
-                <span>Vui lòng chuyển tiếp tới bước <b>Nộp hồ sơ chứng từ</b> để điều phối viên kiểm duyệt và sắp xếp phương tiện vận chuyển.</span>
-                <div className="pt-2">
-                  <Button 
-                    type="primary" 
-                    icon={<ArrowRight size={14} />} 
-                    className="bg-indigo-600 font-semibold"
-                    onClick={() => router.push(`/customer/order-documents/${token}`)}
-                  >
-                    Tiến hành Tải lên Chứng từ
-                  </Button>
+                <span>
+                  {isDocsApproved
+                    ? 'Toàn bộ chứng từ của đơn hàng đã hợp lệ. Quý khách có thể xem lại hồ sơ và tiến hành ký hợp đồng vận chuyển.'
+                    : isDocsSubmitted
+                      ? 'Hồ sơ chứng từ đang được Điều phối viên kiểm duyệt. Nếu cần thay đổi hoặc tải thêm giấy tờ, Quý khách vui lòng bấm nút "Bổ sung hồ sơ".'
+                      : hasRejectedDocs
+                        ? 'Điều phối viên đã phản hồi một số tệp chứng từ chưa đạt yêu cầu. Vui lòng mở lại trang chứng từ để tải lên tệp mới.'
+                        : <>Vui lòng chuyển tiếp tới bước <b>Nộp hồ sơ chứng từ</b> để điều phối viên kiểm duyệt và sắp xếp phương tiện vận chuyển.</>}
+                </span>
+                <div className="pt-2 flex flex-wrap items-center gap-2">
+                  {isDocsSubmitted ? (
+                    <>
+                      <Button
+                        disabled
+                        icon={<Lock size={14} />}
+                        className="bg-slate-200! text-slate-500! border-slate-300! font-semibold cursor-not-allowed"
+                      >
+                        {isDocsApproved ? 'Chứng từ đã duyệt' : 'Đã nộp chứng từ'}
+                      </Button>
+                      {!isDocsApproved ? (
+                        <Button
+                          type="primary"
+                          icon={<FilePlus2 size={14} />}
+                          className="bg-amber-500 hover:bg-amber-600 border-amber-500 text-white font-semibold"
+                          onClick={() => router.push(`/customer/order-documents/${token}?mode=supplement`)}
+                        >
+                          Bổ sung hồ sơ
+                        </Button>
+                      ) : (
+                        <Button
+                          type="primary"
+                          icon={<ArrowRight size={14} />}
+                          className="bg-emerald-600 hover:bg-emerald-700 font-semibold"
+                          onClick={() => router.push(`/customer/order-documents/${token}`)}
+                        >
+                          Xem hồ sơ &amp; Hợp đồng
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Button
+                      type="primary"
+                      icon={<ArrowRight size={14} />}
+                      className={hasRejectedDocs ? 'bg-red-600 hover:bg-red-700 font-semibold' : 'bg-indigo-600 font-semibold'}
+                      onClick={() => router.push(`/customer/order-documents/${token}`)}
+                    >
+                      {hasRejectedDocs ? 'Cập nhật lại chứng từ' : 'Tiến hành Tải lên Chứng từ'}
+                    </Button>
+                  )}
                 </div>
               </div>
             }
-            type="success"
+            type={hasRejectedDocs ? 'warning' : 'success'}
             showIcon
-            className="rounded-2xl border border-emerald-300 bg-emerald-50/90"
+            className={
+              hasRejectedDocs
+                ? 'rounded-2xl border border-amber-300 bg-amber-50/90'
+                : 'rounded-2xl border border-emerald-300 bg-emerald-50/90'
+            }
           />
         )}
 
@@ -445,6 +588,38 @@ export default function OrderConfirmationView() {
                 Đồng ý chốt Phương án xe &amp; Giá cước
               </Button>
             </div>
+          ) : isDocsSubmitted ? (
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-center gap-3">
+              <Button
+                size="large"
+                disabled
+                icon={<Lock size={17} />}
+                className="bg-slate-200! text-slate-500! border-slate-300! font-bold px-7 h-12 rounded-xl cursor-not-allowed"
+              >
+                {isDocsApproved ? 'Hồ sơ chứng từ đã được duyệt' : 'Đã nộp chứng từ'}
+              </Button>
+              {!isDocsApproved ? (
+                <Button
+                  type="primary"
+                  size="large"
+                  onClick={() => router.push(`/customer/order-documents/${token}?mode=supplement`)}
+                  icon={<FilePlus2 size={18} />}
+                  className="bg-amber-500 hover:bg-amber-600 border-amber-500 text-white font-bold px-7 h-12 rounded-xl shadow-md shadow-amber-500/20"
+                >
+                  Bổ sung / Chỉnh sửa hồ sơ
+                </Button>
+              ) : (
+                <Button
+                  type="primary"
+                  size="large"
+                  onClick={() => router.push(`/customer/order-documents/${token}`)}
+                  icon={<ArrowRight size={18} />}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-7 h-12 rounded-xl"
+                >
+                  Xem hồ sơ &amp; Hợp đồng
+                </Button>
+              )}
+            </div>
           ) : (
             <div className="pt-2 text-center">
               <Button
@@ -452,9 +627,9 @@ export default function OrderConfirmationView() {
                 size="large"
                 onClick={() => router.push(`/customer/order-documents/${token}`)}
                 icon={<ArrowRight size={18} />}
-                className="bg-[#4f46e5] font-bold px-8 h-12 rounded-xl"
+                className={hasRejectedDocs ? 'bg-red-600 hover:bg-red-700 font-bold px-8 h-12 rounded-xl' : 'bg-[#4f46e5] font-bold px-8 h-12 rounded-xl'}
               >
-                Chuyển sang Bước Tải Chứng Từ Ngay
+                {hasRejectedDocs ? 'Cập nhật lại chứng từ bị từ chối' : 'Chuyển sang Bước Tải Chứng Từ Ngay'}
               </Button>
             </div>
           )}

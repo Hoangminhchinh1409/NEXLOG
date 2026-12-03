@@ -8,6 +8,13 @@ const {
 } = require('../emailService');
 const { serializePrisma, toBigInt, toNum, formatDateOnly } = require('../../utils/prismaHelper');
 const {
+  parseSurveyReportField,
+  extractSurveyInput,
+  serializeSurveyReportField,
+  validateSurveyReportForApproval
+} = require('../../utils/surveyReportHelper');
+const { getSuggestedCompensationAmount } = require('../../utils/incidentCompensationRules');
+const {
   DEFAULT_CLAIM_WINDOW_DAYS,
   DEFAULT_LIABILITY_CAP,
   VALID_CLAIM_TYPES,
@@ -61,16 +68,32 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
   const liabilityLimit = detailedBefore.liability_limit || DEFAULT_LIABILITY_CAP;
   const now = new Date();
   const reviewerBigId = managerId ? BigInt(managerId) : null;
-  const assessmentResult = payload.assessment_result ? String(payload.assessment_result).trim() : null;
+  const existingSurvey = parseSurveyReportField(rawClaim.assessment_result);
+  const incomingSurvey = extractSurveyInput(payload);
+  let resolvedSurveyFileUrl = incomingSurvey.fileUrl || existingSurvey.survey_report_file_url || null;
+  if (resolvedSurveyFileUrl && /^data:/i.test(resolvedSurveyFileUrl)) {
+    resolvedSurveyFileUrl = await cloudinaryService.uploadDataUriIfNeeded(
+      resolvedSurveyFileUrl,
+      'nexlog/incidents/survey-reports'
+    );
+  }
+  const mergedSurveyText = incomingSurvey.displayText || existingSurvey.survey_org_report || null;
+  const assessmentResult = incomingSurvey.hasAnySurveyKey
+    ? serializeSurveyReportField({
+        displayText: mergedSurveyText,
+        fileUrl: resolvedSurveyFileUrl
+      })
+    : rawClaim.assessment_result || null;
   const contactHotline = payload.contact_hotline ? String(payload.contact_hotline).trim().slice(0, 20) : '1900 1234';
 
   let updateData;
+  let suggestedAmount = null;
   let emailResult = { sent: false, customer_email: detailedBefore.customer_email || null, email_type: null, error: null };
 
   if (isNeedInfo) {
     const infoRequestNote = String(payload.comment || payload.reason || payload.resolution_note || payload.note || '').trim();
     if (!infoRequestNote) {
-      throw createHttpError('Vui lòng nhập nội dung yêu cầu bổ sung chứng từ / thông tin (MSG63).', 400);
+      throw createHttpError('Vui lòng nhập nội dung yêu cầu bổ sung chứng từ / thông tin.', 400);
     }
     updateData = {
       status: 'NEED_INFO',
@@ -92,10 +115,22 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
       throw createHttpError('Số tiền phê duyệt bồi thường phải lớn hơn 0 VNĐ.', 400);
     }
 
+    const surveyValidation = validateSurveyReportForApproval(
+      { ...payload, survey_report_file_url: resolvedSurveyFileUrl },
+      rawClaim.assessment_result
+    );
+    if (!surveyValidation.valid) {
+      throw createHttpError(surveyValidation.message, 400);
+    }
+    const finalAssessmentResult = serializeSurveyReportField({
+      displayText: surveyValidation.displayText,
+      fileUrl: surveyValidation.fileUrl
+    });
+
     const commentStr = String(payload.comment || payload.resolution_note || payload.note || '').trim();
     if (approvedAmount > liabilityLimit && !commentStr) {
       throw createHttpError(
-        `Số tiền duyệt (${approvedAmount.toLocaleString('vi-VN')} đ) vượt hạn mức trách nhiệm (${liabilityLimit.toLocaleString('vi-VN')} đ). Bắt buộc nhập nhận xét/lý do phê duyệt ngoại lệ (MSG56).`,
+        `Số tiền duyệt (${approvedAmount.toLocaleString('vi-VN')} đ) vượt hạn mức trách nhiệm (${liabilityLimit.toLocaleString('vi-VN')} đ). Bắt buộc nhập nhận xét/lý do phê duyệt ngoại lệ.`,
         400
       );
     }
@@ -105,6 +140,20 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
         ? Number(payload.damage_percentage)
         : null;
     const outcome = payload.outcome || payload.goods_handling_method || 'CUSTOMER_RETAIN';
+
+    // Mức hệ thống gợi ý (giá trị khai báo × % hư hỏng, áp trần). Duyệt khác mức này phải ghi lý do.
+    suggestedAmount = getSuggestedCompensationAmount({
+      declaredValue: detailedBefore.declared_value,
+      damagePercentage: damagePct,
+      handlingMethod: outcome,
+      liabilityCap: liabilityLimit
+    });
+    if (suggestedAmount !== null && Math.round(approvedAmount) !== suggestedAmount && !commentStr) {
+      throw createHttpError(
+        `Số tiền duyệt (${Math.round(approvedAmount).toLocaleString('vi-VN')} đ) khác mức hệ thống gợi ý (${suggestedAmount.toLocaleString('vi-VN')} đ). Bắt buộc nhập lý do điều chỉnh.`,
+        400
+      );
+    }
     const clauseRef = payload.contract_clause_ref
       ? String(payload.contract_clause_ref).trim()
       : 'Điều 8.2 - Bồi thường thiệt hại hàng hóa';
@@ -114,7 +163,7 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
       approved_amount: BigInt(Math.round(approvedAmount)),
       outcome,
       damage_percentage: damagePct,
-      assessment_result: assessmentResult,
+      assessment_result: finalAssessmentResult,
       contract_clause_ref: clauseRef,
       contact_hotline: contactHotline,
       reviewed_by: reviewerBigId,
@@ -132,7 +181,7 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
       : 'Điều 4.2 - Miễn trừ trách nhiệm theo Hợp đồng';
 
     updateData = {
-      status: 'REJECTED',
+      status: 'CLOSED_REJECTED',
       approved_amount: 0n,
       rejection_reason: rejectionReason,
       assessment_result: assessmentResult,
@@ -141,6 +190,8 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
       reviewed_by: reviewerBigId,
       reviewed_time: now,
       review_comment: String(payload.comment || rejectionReason).trim(),
+      closed_at: now,
+      close_method: 'MANAGER_REJECTED',
       updated_at: now
     };
   }
@@ -151,16 +202,25 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
     include: getClaimRelationsInclude()
   });
 
-  if (rawClaim.incident_id && !isNeedInfo) {
+  if (rawClaim.incident_id) {
+    // Đồng bộ trạng thái sự cố để màn "Sự cố lớn" và màn "Phê duyệt bồi thường" luôn khớp nhau
+    const incidentSync = isNeedInfo
+      ? { status: 'IN_PROGRESS', updated_at: now }
+      : {
+          status: isApprove ? 'APPROVED' : 'CLOSED_REJECTED',
+          approved_compensation_amount: updateData.approved_amount,
+          rejection_reason: isApprove ? null : updateData.rejection_reason,
+          contract_clause_ref: updateData.contract_clause_ref,
+          ...(updateData.damage_percentage !== undefined ? { damage_percentage: updateData.damage_percentage } : {}),
+          ...(updateData.outcome ? { goods_handling_method: updateData.outcome } : {}),
+          resolved_by: reviewerBigId,
+          resolved_time: now,
+          ...(!isApprove ? { closed_by: reviewerBigId, closed_at: now } : {}),
+          updated_at: now
+        };
     await prisma.incidents.update({
       where: { id: rawClaim.incident_id },
-      data: {
-        status: isApprove ? 'APPROVED' : 'REJECTED',
-        approved_compensation_amount: updateData.approved_amount,
-        rejection_reason: isApprove ? null : updateData.rejection_reason,
-        contract_clause_ref: updateData.contract_clause_ref,
-        updated_at: now
-      },
+      data: incidentSync,
       select: { id: true }
     }).catch((incErr) => {
       console.warn('[claimService] decideClaim sync incident warning:', incErr.message);
@@ -194,7 +254,8 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
           goodsHandlingMethod: detailedAfter.outcome || 'CUSTOMER_RETAIN',
           contractClauseRef: detailedAfter.contract_clause_ref,
           resolutionNote: detailedAfter.review_comment,
-          surveyOrgReport: detailedAfter.assessment_result || '',
+          surveyOrgReport: detailedAfter.survey_org_report || '',
+          surveyReportFileUrl: detailedAfter.survey_report_file_url || '',
           contactHotline: detailedAfter.contact_hotline || '1900 1234',
           trackingUrl
         });
@@ -212,6 +273,8 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
           rejectionReason: detailedAfter.rejection_reason,
           rejectionClause: detailedAfter.contract_clause_ref,
           resolutionNote: detailedAfter.review_comment,
+          surveyOrgReport: detailedAfter.survey_org_report || '',
+          surveyReportFileUrl: detailedAfter.survey_report_file_url || '',
           contactHotline: detailedAfter.contact_hotline || '1900 1234',
           trackingUrl
         });
@@ -240,9 +303,15 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
         target_id: BigInt(numId),
         changes: {
           status: updateData.status,
+          requested_amount: Number(rawClaim.amount || 0),
+          suggested_amount: suggestedAmount,
           approved_amount: Number(updateData.approved_amount || 0),
           outcome: updateData.outcome || null,
           contract_clause_ref: updateData.contract_clause_ref || null,
+          survey_org_name: detailedAfter.survey_org_name || null,
+          survey_report_number: detailedAfter.survey_report_number || null,
+          survey_org_report: detailedAfter.survey_org_report || null,
+          survey_report_file_url: detailedAfter.survey_report_file_url || null,
           email_sent: emailResult.sent
         },
         reason: String(updateData.review_comment || '').slice(0, 255),
@@ -253,19 +322,20 @@ const decideClaim = async (id, payload = {}, managerId = 1) => {
     console.warn('[claimService] decideClaim activity_logs warning:', logErr.message);
   }
 
-  // Nhắc Điều phối viên gọi điện thông báo khách hàng / bổ sung thông tin (BF-04)
+  // Thông báo cho Điều phối viên biết kết quả thẩm định
   await notifyDispatchers({
     claimId: numId,
     message: isNeedInfo
-      ? `[MSG63][${detailedAfter.claim_code}] Quản lý yêu cầu BỔ SUNG THÔNG TIN/CHỨNG TỪ cho đơn ${detailedAfter.order_code}: ${updateData.review_comment}`
+      ? `[${detailedAfter.claim_code}] Quản lý yêu cầu BỔ SUNG THÔNG TIN/CHỨNG TỪ cho đơn ${detailedAfter.order_code}: ${updateData.review_comment}`
       : isApprove
-      ? `[${detailedAfter.claim_code}] Quản lý đã PHÊ DUYỆT bồi thường ${detailedAfter.approved_amount.toLocaleString('vi-VN')} đ cho đơn ${detailedAfter.order_code}. Vui lòng gọi điện khách hàng (${detailedAfter.contact_phone || 'chưa có SĐT'}) và ghi nhận cuộc gọi để mở khóa thanh toán.`
-      : `[${detailedAfter.claim_code}] Quản lý đã TỪ CHỐI bồi thường cho đơn ${detailedAfter.order_code}. Vui lòng gọi điện thông báo lý do cho khách hàng (${detailedAfter.contact_phone || 'chưa có SĐT'}) và ghi nhận cuộc gọi để đóng hồ sơ.`
+      ? `[${detailedAfter.claim_code}] Quản lý đã PHÊ DUYỆT bồi thường ${detailedAfter.approved_amount.toLocaleString('vi-VN')} đ cho đơn ${detailedAfter.order_code}. Đang chờ khách hàng xác nhận đã nhận tiền.`
+      : `[${detailedAfter.claim_code}] Quản lý đã TỪ CHỐI bồi thường và đóng hồ sơ cho đơn ${detailedAfter.order_code}.`
   });
 
   return {
     claim: detailedAfter,
     email_result: emailResult,
+    suggested_amount: suggestedAmount,
     ...(isNeedInfo ? { code: 'MSG63' } : {})
   };
 };
@@ -383,8 +453,8 @@ const recordDispatcherCall = async (id, payload = {}, dispatcherId = 1) => {
     orderCode: detailedAfter.order_code,
     sourceLabel: 'Điều phối viên',
     customMessage: isRejected
-      ? `[${detailedAfter.claim_code}] ĐPV đã gọi điện thông báo từ chối cho khách (${contactPhone || 'N/A'}) và đóng hồ sơ (CLOSED_REJECTED).`
-      : `[${detailedAfter.claim_code}] ĐPV đã gọi điện thống nhất bồi thường với khách (${contactPhone || 'N/A'}). Quản lý có thể tiến hành ghi nhận thanh toán.`
+      ? `[${detailedAfter.claim_code}] ĐPV đã gọi điện thông báo từ chối cho khách (${contactPhone || 'Chưa có'}) và đóng hồ sơ.`
+      : `[${detailedAfter.claim_code}] ĐPV đã gọi điện thống nhất bồi thường với khách (${contactPhone || 'Chưa có'}). Quản lý có thể tiến hành ghi nhận thanh toán.`
   });
 
   return detailedAfter;
@@ -578,7 +648,7 @@ const confirmCustomerMoneyReceived = async (token, payload = {}) => {
     claim = await prisma.compensation_claims.findFirst({
       where: {
         order_id: order.id,
-        status: 'PAID'
+        status: { in: ['APPROVED', 'PAID'] }
       },
       orderBy: { id: 'desc' }
     });
@@ -592,8 +662,8 @@ const confirmCustomerMoneyReceived = async (token, payload = {}) => {
   if (statusUpper === 'CLOSED_COMPENSATED') {
     throw createHttpError('Yêu cầu bồi thường này đã được xác nhận nhận tiền và đóng hồ sơ trước đó.', 400);
   }
-  if (statusUpper !== 'PAID') {
-    throw createHttpError('Chỉ có thể xác nhận đã nhận tiền khi Quản lý đã ghi nhận thanh toán.', 400);
+  if (!['APPROVED', 'PAID'].includes(statusUpper)) {
+    throw createHttpError('Chỉ có thể xác nhận đã nhận tiền khi hồ sơ bồi thường đã được Quản lý phê duyệt.', 400);
   }
 
   const now = new Date();
@@ -601,6 +671,7 @@ const confirmCustomerMoneyReceived = async (token, payload = {}) => {
     where: { id: claim.id },
     data: {
       status: 'CLOSED_COMPENSATED',
+      paid_at: claim.paid_at || now,
       customer_confirmed_at: now,
       closed_at: now,
       close_method: 'CUSTOMER_CONFIRMED',
@@ -637,7 +708,7 @@ const confirmCustomerMoneyReceived = async (token, payload = {}) => {
           close_method: 'CUSTOMER_CONFIRMED',
           customer_confirmed_at: now.toISOString()
         },
-        reason: `Khách hàng xác nhận đã nhận tiền bồi thường trên Tracking Page (${publicClaim.claim_code}).`,
+        reason: `Khách hàng xác nhận đã nhận tiền bồi thường trên Trang tra cứu (${publicClaim.claim_code}).`,
         created_time: now
       }
     });
@@ -645,7 +716,7 @@ const confirmCustomerMoneyReceived = async (token, payload = {}) => {
     console.warn('[claimService] confirmCustomerMoneyReceived activity_logs warning:', logErr.message);
   }
 
-  const notifyMsg = `[${publicClaim.claim_code}] Khách hàng đã XÁC NHẬN ĐÃ NHẬN TIỀN bồi thường cho đơn ${order.order_code}. Hồ sơ đã đóng (CLOSED_COMPENSATED).`;
+  const notifyMsg = `[${publicClaim.claim_code}] Khách hàng đã XÁC NHẬN ĐÃ NHẬN TIỀN bồi thường cho đơn ${order.order_code}. Hồ sơ đã đóng.`;
   await Promise.all([
     notifyManagers({
       claimId: publicClaim.id,
@@ -728,7 +799,7 @@ const autoCloseOverduePaidClaims = async ({ now = new Date(), autoCloseDays = 7 
             paid_at: claim.paid_at ? new Date(claim.paid_at).toISOString() : null,
             closed_at: now.toISOString()
           },
-          reason: `Tự động đóng hồ sơ bồi thường ${claimCode} sau ${autoCloseDays} ngày không có phản hồi từ khách hàng (BF-04).`,
+          reason: `Tự động đóng hồ sơ bồi thường ${claimCode} sau ${autoCloseDays} ngày không có phản hồi từ khách hàng.`,
           created_time: now
         }
       });
@@ -736,7 +807,7 @@ const autoCloseOverduePaidClaims = async ({ now = new Date(), autoCloseDays = 7 
       console.warn('[claimService] autoCloseOverduePaidClaims activity_logs warning:', logErr.message);
     }
 
-    const msg = `[${claimCode}] Hệ thống đã tự động đóng hồ sơ bồi thường đơn ${orderCode} (CLOSED_COMPENSATED · AUTO_7_DAYS) sau ${autoCloseDays} ngày khách không phản hồi.`;
+    const msg = `[${claimCode}] Hệ thống đã tự động đóng hồ sơ bồi thường đơn ${orderCode} sau ${autoCloseDays} ngày khách không phản hồi.`;
     await Promise.all([
       notifyManagers({
         claimId: idNum,

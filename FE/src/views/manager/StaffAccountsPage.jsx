@@ -28,11 +28,10 @@ import {
   Mail, 
   Phone, 
   User, 
-  Calendar,
-  Copy,
-  Link2
+  Calendar
 } from 'lucide-react';
 import { managerApi } from '../../api/managerApi';
+import AccountLockValidationModal from './staff/AccountLockValidationModal';
 
 export default function StaffAccountsPage() {
   const [loading, setLoading] = useState(true);
@@ -47,6 +46,12 @@ export default function StaffAccountsPage() {
   const [selectedAccount, setSelectedAccount] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [statusTogglingId, setStatusTogglingId] = useState(null);
+  const [checkingAccountId, setCheckingAccountId] = useState(null);
+
+  // Modal kiểm tra & xử lý đơn/vận đơn trước khi khóa tài khoản
+  const [lockModalOpen, setLockModalOpen] = useState(false);
+  const [lockCheckLoading, setLockCheckLoading] = useState(false);
+  const [lockCheckData, setLockCheckData] = useState(null);
 
   const [form] = Form.useForm();
   const watchedRole = Form.useWatch('role', form);
@@ -174,6 +179,12 @@ export default function StaffAccountsPage() {
       fetchAccounts();
     } catch (error) {
       if (error?.errorFields) return; // Validation error của Antd
+      if (error?.code === 'ACCOUNT_HAS_ACTIVE_WORK' && isEditMode && selectedAccount) {
+        message.warning(error.message || 'Nhân viên đang có đơn/vận đơn hoạt động, cần bàn giao trước.');
+        setIsModalOpen(false);
+        openLockValidationModal(selectedAccount.id);
+        return;
+      }
       console.error('Lỗi khi lưu tài khoản:', error);
       message.error(error.message || 'Thao tác không thành công.');
     } finally {
@@ -181,19 +192,90 @@ export default function StaffAccountsPage() {
     }
   };
 
-  // Khóa hoặc mở khóa tài khoản
-  const handleToggleStatus = async (account) => {
+  // Mở popup kiểm tra & xử lý công việc đang hoạt động trước khi khóa tài khoản
+  const openLockValidationModal = async (accountId) => {
+    setLockModalOpen(true);
+    setLockCheckLoading(true);
+    try {
+      const checkRes = await managerApi.getStaffAccountLockCheck(accountId);
+      setLockCheckData(checkRes);
+    } catch (error) {
+      message.error(error?.message || 'Không thể kiểm tra công việc đang hoạt động của tài khoản.');
+      setLockModalOpen(false);
+    } finally {
+      setLockCheckLoading(false);
+    }
+  };
+
+  // Khóa hoặc mở khóa tài khoản trực tiếp
+  const handleToggleStatus = async (account, explicitTargetStatus = null) => {
     try {
       setStatusTogglingId(account.id);
-      const targetStatus = account.status === 'ACTIVE' ? 'LOCKED': 'ACTIVE';
+      const targetStatus = explicitTargetStatus || (account.status === 'ACTIVE' ? 'LOCKED' : 'ACTIVE');
       const res = await managerApi.toggleStaffAccountStatus(account.id, targetStatus);
       message.success(res.message || 'Cập nhật trạng thái thành công.');
       fetchAccounts();
+      return true;
     } catch (error) {
+      if (error?.code === 'ACCOUNT_HAS_ACTIVE_WORK') {
+        message.warning(error.message || 'Nhân viên đang có công việc hoạt động, cần xử lý trước khi khóa.');
+        openLockValidationModal(account.id);
+        return false;
+      }
       console.error('Lỗi khi đổi trạng thái:', error);
       message.error(error.message || 'Không thể đổi trạng thái tài khoản.');
+      return false;
     } finally {
       setStatusTogglingId(null);
+    }
+  };
+
+  // Khi bấm nút Khóa trên tài khoản đang ACTIVE:
+  // - Nếu có đơn (ĐPV) hoặc vận đơn đang chạy (Tài xế) -> mở popup bảng để xử lý
+  // - Nếu không hoạt động gì -> xác nhận và cho khóa ngay
+  const handleRequestLock = async (account) => {
+    try {
+      setCheckingAccountId(account.id);
+      const checkRes = await managerApi.getStaffAccountLockCheck(account.id);
+      if (checkRes.can_lock) {
+        const roleLabel = Number(account.role_id) === 3 || account.role === 'DISPATCHER'
+          ? 'đơn hàng đang xử lý'
+          : 'chuyến vận đơn đang di chuyển';
+        Modal.confirm({
+          title: 'Xác nhận khóa tài khoản?',
+          content: (
+            <div className="space-y-1 text-sm text-slate-600">
+              <p>
+                Tài khoản <strong className="text-slate-900">{account.full_name || account.username}</strong>{' '}
+                (<span className="font-mono">@{account.username}</span>) hiện không có {roleLabel} nào.
+              </p>
+              <p className="text-xs text-slate-500">
+                Sau khi khóa, tài khoản sẽ không thể đăng nhập vào hệ thống cho tới khi được mở khóa lại.
+              </p>
+            </div>
+          ),
+          okText: 'Khóa tài khoản',
+          cancelText: 'Hủy',
+          okButtonProps: { danger: true },
+          onOk: () => handleToggleStatus(account, 'LOCKED')
+        });
+      } else {
+        setLockCheckData(checkRes);
+        setLockModalOpen(true);
+      }
+    } catch (error) {
+      message.error(error?.message || 'Không thể kiểm tra trạng thái hoạt động của tài khoản.');
+    } finally {
+      setCheckingAccountId(null);
+    }
+  };
+
+  // Xác nhận khóa từ bên trong popup sau khi đã xử lý hết đơn/vận đơn
+  const handleConfirmLockFromModal = async (account) => {
+    const ok = await handleToggleStatus(account, 'LOCKED');
+    if (ok) {
+      setLockModalOpen(false);
+      setLockCheckData(null);
     }
   };
 
@@ -250,7 +332,7 @@ export default function StaffAccountsPage() {
       )
     },
     {
-      title: 'Vai trò (Role)',
+      title: 'Vai trò',
       dataIndex: 'role_id',
       key: 'role',
       align: 'center',
@@ -264,25 +346,8 @@ export default function StaffAccountsPage() {
                 : 'bg-emerald-50 text-emerald-700 border-emerald-200'
             }`}>
               <span className={`w-1.5 h-1.5 rounded-full ${isDispatcher ? 'bg-blue-600': 'bg-emerald-600'}`}></span>
-              {isDispatcher ? 'Điều phối viên (Dispatcher)': 'Tài xế (Driver)'}
+              {isDispatcher ? 'Điều phối viên': 'Tài xế'}
             </span>
-            {isDispatcher && record.order_form_token && (
-              <Tooltip title="Sao chép liên kết đặt đơn">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const url = `${window.location.origin}/f/${encodeURIComponent(record.order_form_token)}`;
-                    navigator.clipboard.writeText(url);
-                    message.success('Đã sao chép link đặt đơn của điều phối viên!');
-                  }}
-                  className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:text-blue-800 hover:underline cursor-pointer font-medium bg-blue-50/50 px-2 py-0.5 rounded border border-blue-100"
-                >
-                  <Link2 className="w-3 h-3" />
-                  <span>Link đặt đơn</span>
-                </button>
-              </Tooltip>
-            )}
           </div>
         );
       }
@@ -301,7 +366,7 @@ export default function StaffAccountsPage() {
               : 'bg-rose-50 text-rose-700 border border-rose-200'
           }`}>
             {isActive ? <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />: <XCircle className="w-3.5 h-3.5 text-rose-600" />}
-            {isActive ? 'Hoạt động (Active)': 'Đã khóa (Locked)'}
+            {isActive ? 'Hoạt động': 'Đã khóa'}
           </span>
         );
       }
@@ -335,30 +400,40 @@ export default function StaffAccountsPage() {
             </Button>
           </Tooltip>
 
-          <Popconfirm
-            title={record.status === 'ACTIVE' ? "Xác nhận khóa tài khoản?": "Xác nhận mở khóa tài khoản?"}
-            description={
-              record.status === 'ACTIVE' 
-                ? `Tài khoản ${record.username} sẽ không thể đăng nhập vào hệ thống.` 
-                : `Cho phép tài khoản ${record.username} đăng nhập lại hệ thống.`
-            }
-            onConfirm={() => handleToggleStatus(record)}
-            okText={record.status === 'ACTIVE' ? "Khóa tài khoản": "Mở khóa"}
-            cancelText="Hủy"
-            okButtonProps={{ danger: record.status === 'ACTIVE', loading: statusTogglingId === record.id }}
-          >
-            <Tooltip title={record.status === 'ACTIVE' ? "Khóa tài khoản": "Mở khóa tài khoản"}>
-              <Button 
-                type="text" 
+          {record.status === 'ACTIVE' ? (
+            <Tooltip title="Khóa tài khoản">
+              <Button
+                type="text"
                 size="small"
-                danger={record.status === 'ACTIVE'}
-                className={record.status === 'ACTIVE' ? 'hover:bg-red-50 text-red-500': 'hover:bg-emerald-50 text-emerald-600'}
-                loading={statusTogglingId === record.id}
+                danger
+                className="hover:bg-red-50 text-red-500"
+                loading={checkingAccountId === record.id || statusTogglingId === record.id}
+                onClick={() => handleRequestLock(record)}
               >
-                {record.status === 'ACTIVE' ? <Lock className="w-4 h-4" />: <Unlock className="w-4 h-4" />}
+                <Lock className="w-4 h-4" />
               </Button>
             </Tooltip>
-          </Popconfirm>
+          ) : (
+            <Popconfirm
+              title="Xác nhận mở khóa tài khoản?"
+              description={`Cho phép tài khoản ${record.username} đăng nhập lại hệ thống.`}
+              onConfirm={() => handleToggleStatus(record, 'ACTIVE')}
+              okText="Mở khóa"
+              cancelText="Hủy"
+              okButtonProps={{ loading: statusTogglingId === record.id }}
+            >
+              <Tooltip title="Mở khóa tài khoản">
+                <Button
+                  type="text"
+                  size="small"
+                  className="hover:bg-emerald-50 text-emerald-600"
+                  loading={statusTogglingId === record.id}
+                >
+                  <Unlock className="w-4 h-4" />
+                </Button>
+              </Tooltip>
+            </Popconfirm>
+          )}
         </div>
       )
     }
@@ -374,7 +449,7 @@ export default function StaffAccountsPage() {
             Quản lý Tài khoản Nhân viên Vận hành
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Tra cứu, cấp mới, cập nhật thông tin và quản trị trạng thái đăng nhập của Điều phối viên (Dispatcher) & Tài xế (Driver).
+            Tra cứu, cấp mới, cập nhật thông tin và quản trị trạng thái đăng nhập của Điều phối viên và Tài xế.
           </p>
         </div>
 
@@ -412,7 +487,7 @@ export default function StaffAccountsPage() {
           <span className="text-xs font-semibold text-blue-600 uppercase tracking-wider">Điều phối viên</span>
           <div className="flex items-baseline justify-between mt-2">
             <span className="text-2xl font-bold text-blue-700">{stats.dispatchers}</span>
-            <span className="text-xs font-medium px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full">Dispatcher</span>
+            <span className="text-xs font-medium px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full">Điều phối</span>
           </div>
         </div>
 
@@ -420,7 +495,7 @@ export default function StaffAccountsPage() {
           <span className="text-xs font-semibold text-emerald-600 uppercase tracking-wider">Tài xế</span>
           <div className="flex items-baseline justify-between mt-2">
             <span className="text-2xl font-bold text-emerald-700">{stats.drivers}</span>
-            <span className="text-xs font-medium px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full">Driver</span>
+            <span className="text-xs font-medium px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full">Tài xế</span>
           </div>
         </div>
 
@@ -433,7 +508,7 @@ export default function StaffAccountsPage() {
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
-          <span className="text-xs font-semibold text-rose-600 uppercase tracking-wider">Đã khóa (Locked)</span>
+          <span className="text-xs font-semibold text-rose-600 uppercase tracking-wider">Đã khóa</span>
           <div className="flex items-baseline justify-between mt-2">
             <span className="text-2xl font-bold text-rose-700">{stats.locked}</span>
             <Lock className="w-5 h-5 text-rose-500" />
@@ -445,7 +520,7 @@ export default function StaffAccountsPage() {
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-center gap-3">
         <div className="relative flex-1 w-full">
           <Input
-            placeholder="Tìm kiếm theo Tên, Username hoặc Email..."
+            placeholder="Tìm kiếm theo họ tên, tên đăng nhập hoặc email..."
             prefix={<Search className="w-4 h-4 text-slate-400 mr-1" />}
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
@@ -627,8 +702,8 @@ export default function StaffAccountsPage() {
             <Select 
               className="rounded-xl h-10"
               options={[
-                { value: 'DISPATCHER', label: 'Điều phối viên (Dispatcher)' },
-                { value: 'DRIVER', label: 'Tài xế (Driver)' }
+                { value: 'DISPATCHER', label: 'Điều phối viên' },
+                { value: 'DRIVER', label: 'Tài xế' }
               ]}
             />
           </Form.Item>
@@ -706,69 +781,44 @@ export default function StaffAccountsPage() {
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 mt-2">
             <div className="flex items-center justify-between">
               <div>
-                <span className="font-semibold text-slate-800 text-sm block">Trạng thái tài khoản (Status)</span>
+                <span className="font-semibold text-slate-800 text-sm block">Trạng thái tài khoản</span>
                 <Form.Item noStyle shouldUpdate={(prev, cur) => prev?.status !== cur?.status}>
                   {({ getFieldValue }) => (
                     <span className="text-xs text-slate-500">
                       {getFieldValue('status') !== false 
-                        ? 'Tài khoản đang hoạt động bình thường (ACTIVE).' 
-                        : 'Tài khoản bị KHÓA (LOCKED) — người dùng sẽ không thể đăng nhập.'}
+                        ? 'Tài khoản đang hoạt động bình thường.' 
+                        : 'Tài khoản đang bị khóa — người dùng sẽ không thể đăng nhập.'}
                     </span>
                   )}
                 </Form.Item>
               </div>
               <Form.Item name="status" valuePropName="checked" className="mb-0">
                 <Switch 
-                  checkedChildren="ACTIVE" 
-                  unCheckedChildren="LOCKED"
+                  checkedChildren="Hoạt động" 
+                  unCheckedChildren="Đã khóa"
                   className="bg-slate-300"
                 />
               </Form.Item>
             </div>
           </div>
-
-          {/* Order Form Token for Dispatcher */}
-          {isEditMode && (selectedAccount?.role_id === 3 || selectedAccount?.order_form_token) && (
-            <div className="bg-blue-50/60 p-4 rounded-xl border border-blue-200 mt-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex-1">
-                  <div className="flex items-center gap-1.5 text-blue-900 font-semibold text-sm">
-                    <Link2 className="w-4 h-4 text-blue-600" />
-                    <span>Mã & Liên kết đặt đơn</span>
-                  </div>
-                  <p className="text-xs text-blue-700 mt-1">
-                    Liên kết độc quyền để Điều phối viên gửi cho khách hàng tự đặt đơn. Đơn tạo qua link này sẽ tự động gán cho Điều phối viên phụ trách:
-                  </p>
-                  <div className="mt-2 p-2 bg-white rounded-lg border border-blue-100 flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs text-slate-700 truncate select-all">
-                      {selectedAccount.order_form_token
-                        ? (typeof window !== 'undefined'
-                            ? `${window.location.origin}/f/${encodeURIComponent(selectedAccount.order_form_token)}`
-                            : `/f/${encodeURIComponent(selectedAccount.order_form_token)}`)
-                        : 'Chưa có liên kết'}
-                    </span>
-                    {selectedAccount.order_form_token && (
-                      <Button 
-                        size="small"
-                        type="primary"
-                        icon={<Copy className="w-3.5 h-3.5" />}
-                        className="bg-blue-600 hover:bg-blue-500 rounded-lg text-xs shrink-0 flex items-center gap-1"
-                        onClick={() => {
-                          const url = `${window.location.origin}/f/${encodeURIComponent(selectedAccount.order_form_token)}`;
-                          navigator.clipboard.writeText(url);
-                          message.success('Đã sao chép link đặt đơn thành công!');
-                        }}
-                      >
-                        Sao chép
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </Form>
       </Modal>
+
+      {/* Modal kiểm tra & xử lý đơn hàng / chuyến vận đơn trước khi khóa tài khoản */}
+      <AccountLockValidationModal
+        key={lockCheckData?.account?.id ?? 'lock-modal'}
+        open={lockModalOpen}
+        loading={lockCheckLoading}
+        lockCheckData={lockCheckData}
+        locking={Boolean(lockCheckData?.account && statusTogglingId === lockCheckData.account.id)}
+        onLockCheckUpdate={(nextData) => setLockCheckData(nextData)}
+        onRefreshCheck={(accountId) => openLockValidationModal(accountId)}
+        onConfirmLock={handleConfirmLockFromModal}
+        onClose={() => {
+          setLockModalOpen(false);
+          setLockCheckData(null);
+        }}
+      />
 
     </div>
   );

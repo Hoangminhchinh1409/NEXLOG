@@ -152,7 +152,7 @@ const calculateDriverStatusAndProgress = (trip, sortedStops) => {
     return {
       progress: 10,
       driver_status_code: "WAITING_ACCEPT",
-      driver_status_label: "Chờ tài xế xác nhận nhận chuyến",
+      driver_status_label: "Đợi tài xế xác nhận",
       driver_status_color: "gold",
       driver_current_step: "0/4",
       current_stop_info: {
@@ -537,6 +537,16 @@ const formatTrip = (trip) => {
     planned_duration: durationMins,
     status: feStatus,
     db_status: trip.status,
+    created_by: trip.created_by ?? null,
+    dispatcher_ids: [
+      ...new Set(
+        sortedStops
+          .map((s) => s.order?.responsible_dispatcher_id)
+          .filter((id) => id !== null && id !== undefined)
+          .map(Number)
+          .filter((n) => Number.isFinite(n) && n > 0),
+      ),
+    ],
     is_late_risk: hasIncident,
     late_reason: latestIncident ? latestIncident.description : null,
     has_incident: hasIncident,
